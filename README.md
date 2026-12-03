@@ -107,7 +107,7 @@ python3 packaging/macos/build.py --go "$(command -v go)" --output dist/macos-rev
 - `song_gap`：相邻两曲之间的静默间隔
 - `theme`：主题名
 
-音质以接口返回的等级为准；弹窗同时显示 mpv 的解码参数（编码、采样率、样本格式），`s32` 为 mpv 的样本格式名称。
+音质以接口返回的等级为准，切歌加载中沿用上一首的等级、不闪动；弹窗同时显示 mpv 的解码参数（编码、采样率、样本格式，如 `flac · 96 kHz · s32`）。
 歌词在跳转快照到达时立即校位，并在 mpv 恢复播放时使用实际位置重新对齐。
 
 改完重启生效。
@@ -140,7 +140,7 @@ python3 packaging/macos/build.py --go "$(command -v go)" --output dist/macos-rev
 ## 致谢
 
 - [go-musicfox](https://github.com/go-musicfox/go-musicfox)：本项目的灵感来源，早期的网易云接口层基于其 Go 版封装 [netease-music](https://github.com/go-musicfox/netease-music)
-- GLM（智谱）：网易云接口层的自研重写与风控问题排查出自其手
+- GLM：网易云接口层的自研重写与风控问题排查出自其手
 - Kimi：感谢奋笔疾书，本项目的大量代码出自其手（~~作者主要负责提需求和验收~~
 
 ## License
