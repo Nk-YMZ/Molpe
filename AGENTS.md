@@ -292,7 +292,10 @@ UI 分层约定（交互/渲染解耦）：
 - 音质从面向用户的 `$XDG_CONFIG_HOME/molpe/config.json` 读取，支持
   `standard`、`higher`、`exhigh`、`lossless`、`hires`
 - 运行期间按 `a` 打开音质选择弹窗；后端统一保存偏好并按原进度和暂停状态重新取流，队列和历史保持稳定；手动修改配置文件后重启生效
-- 原始 EAPI 等级与 mpv 解码校正等级分开传输，显示无损编码、解码格式和采样率，保留接口标记供核对
+- 界面显示的音质以接口返回的等级为准，不再按 mpv 解码参数校正（接口层固定完整 PC 客户端档案后
+  等级已与实际文件一致）；音质弹窗另展示 mpv 解码参数（编码、采样率、样本格式）供人工核对；
+  mpv 的加载完成/跳转恢复事件同时用于按实际位置校准进度锚点（`handlePlaybackUpdate`），
+  这一步与音质显示无关，不随解码参数的增删而移除
 - 完全退出（`q` 或 `systemctl --user stop molpe`）时后端关闭 mpv 子进程并清理 IPC socket
 
 MPRIS 桌面集成已实现（总线名 `org.mpris.MediaPlayer2.molpe`）：

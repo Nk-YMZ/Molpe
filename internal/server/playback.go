@@ -644,18 +644,23 @@ func (s *Server) handleMprisEvent(ev mpris.Event) {
 	}
 }
 
-// playerPlaybackResult 由 mpv 加载/恢复事件触发，事件循环中查询一次当前解码参数和精确位置。
+// playerPlaybackResult 由 mpv 的加载完成与跳转恢复事件（file-loaded /
+// playback-restart）触发，事件循环中向 mpv 查询一次。
 type playerPlaybackResult struct{ source *player.Player }
 
+// handlePlaybackUpdate 回填当前曲目的解码参数（仅供界面展示，不参与音质
+// 判断——音质以接口返回的等级为准），并用 mpv 的实际播放位置重置锚点。
+// 锚点校准与音质无关，是进度条与歌词同步的关键，不随解码参数的增删而移除：
+// 加载和跳转期间 mpv 有一段不出声的缓冲，而此前锚点从命令发出时刻就开始
+// 外推，不校准的话进度会领先实际出声同样的时长，直到下一次暂停才纠正。
 func (s *Server) handlePlaybackUpdate(r playerPlaybackResult) {
 	if r.source == nil || r.source != s.player || s.playing == nil || s.loading || s.retrySong != nil || s.gapSong != nil {
 		return
 	}
 	info, err := s.player.AudioInfo()
 	if err != nil || info.Source != s.playURL {
-		return
+		return // 解码参数尚未就绪，或事件属于已被替换的旧流
 	}
-	s.playing.DecodedLevel = decodedQuality(info)
 	s.playing.Codec, s.playing.SampleFormat, s.playing.SampleRate = info.Codec, info.Format, info.SampleRate
 	if pos, err := s.player.Position(); err == nil {
 		s.anchor.set(pos, s.paused)

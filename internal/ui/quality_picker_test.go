@@ -100,17 +100,21 @@ func TestQualityRender(t *testing.T) {
 	}
 }
 
-func TestDecodedQualityDisplay(t *testing.T) {
-	m := Model{st: ipc.State{Quality: "hires", Playing: &ipc.Playing{Level: "lossless", DecodedLevel: "hires", Codec: "flac", SampleRate: 48000, SampleFormat: "s32"}}, keys: defaultKeyMap(), width: 80, height: 30}
-	if !strings.Contains(m.headerRight(), "Hi-Res") {
-		t.Fatal("头部应使用校正后的等级")
+func TestQualityDecodeDetails(t *testing.T) {
+	m := Model{st: ipc.State{Quality: "hires", Playing: &ipc.Playing{Level: "lossless", Codec: "flac", SampleRate: 48000, SampleFormat: "s32"}}, keys: defaultKeyMap(), width: 80, height: 30}
+	// 音质以接口等级为准：偏好 Hi-Res、接口给的是无损时，头部与弹窗都显示无损。
+	if !strings.Contains(m.headerRight(), "无损") {
+		t.Fatal("头部应以接口等级为准")
 	}
 	m.openQualityPicker()
 	view := m.buildViewState().quality
 	screen := strip(renderQualityPicker(*view, testStyles(), m.width, m.height))
-	for _, part := range []string{"Hi-Res", "接口标记无损", "flac", "48 kHz", "s32"} {
+	for _, part := range []string{"实际音质：无损", "flac", "48 kHz", "s32"} {
 		if !strings.Contains(screen, part) {
-			t.Fatalf("缺少实际音质详情 %s", part)
+			t.Fatalf("缺少解码参数 %s", part)
 		}
+	}
+	if strings.Contains(screen, "接口标记") {
+		t.Fatal("不应再按解码参数校正音质或标注接口标记")
 	}
 }

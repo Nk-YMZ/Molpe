@@ -57,11 +57,12 @@ type Message struct {
 	Data json.RawMessage `json:"data,omitempty"`
 }
 
-// Playing 是当前曲目及其实际音质。
+// Playing 是当前曲目及其实际音质。Level 为接口返回的等级（接口层固定完整的
+// PC 客户端档案后与实际文件一致），界面以此为准；Codec 等为 mpv 的解码参数，
+// 仅供界面展示与人工核对，不参与音质判断。
 type Playing struct {
 	Song         netease.Song `json:"song"`
-	Level        string       `json:"level"`                   // EAPI 返回值
-	DecodedLevel string       `json:"decoded_level,omitempty"` // 根据无损编码和解码参数校正的等级
+	Level        string       `json:"level"` // EAPI 返回值
 	Codec        string       `json:"codec,omitempty"`
 	SampleFormat string       `json:"sample_format,omitempty"`
 	SampleRate   int          `json:"sample_rate,omitempty"`

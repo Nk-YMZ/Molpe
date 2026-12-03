@@ -831,13 +831,11 @@ func (m Model) buildViewState() viewState {
 			actual = "正在加载所选音质…"
 		}
 		details := ""
-		if m.st.Playing != nil && !m.st.Loading && playingLevel(m.st.Playing) != "" {
-			actual = "当前歌曲实际音质：" + qualityLabel(playingLevel(m.st.Playing))
-			if m.st.Playing.SampleRate > 0 {
-				details = fmt.Sprintf("解码 %s · %g kHz · %s", m.st.Playing.Codec, float64(m.st.Playing.SampleRate)/1000, m.st.Playing.SampleFormat)
-			}
-			if m.st.Playing.DecodedLevel != "" && m.st.Playing.DecodedLevel != m.st.Playing.Level {
-				actual += "（接口标记" + qualityLabel(m.st.Playing.Level) + "）"
+		// 实际音质以接口等级为准；解码参数仅作展示，供人工核对。
+		if p := m.st.Playing; p != nil && !m.st.Loading && p.Level != "" {
+			actual = "当前歌曲实际音质：" + qualityLabel(p.Level)
+			if p.SampleRate > 0 {
+				details = fmt.Sprintf("解码 %s · %g kHz · %s", p.Codec, float64(p.SampleRate)/1000, p.SampleFormat)
 			}
 		}
 		s.quality = &qualityPickerView{
@@ -888,8 +886,8 @@ func (m Model) songsBody() bodyView {
 // 音质显示当前曲目的实际等级，未播放时显示配置的偏好音质。
 func (m Model) headerRight() string {
 	q := m.st.Quality
-	if m.st.Playing != nil && playingLevel(m.st.Playing) != "" {
-		q = playingLevel(m.st.Playing)
+	if m.st.Playing != nil && m.st.Playing.Level != "" {
+		q = m.st.Playing.Level
 	}
 	return strings.Join([]string{
 		modeLabel(m.st.Queue.Mode),
@@ -1013,11 +1011,4 @@ func songItems(songs []netease.Song) []listItemView {
 		}
 	}
 	return items
-}
-
-func playingLevel(playing *ipc.Playing) string {
-	if playing.DecodedLevel != "" {
-		return playing.DecodedLevel
-	}
-	return playing.Level
 }

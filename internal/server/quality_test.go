@@ -145,31 +145,15 @@ func TestQualityStream(t *testing.T) {
 	}
 }
 
-func TestDecodedQuality(t *testing.T) {
-	cases := []struct {
-		codec, format string
-		rate          int
-		want          string
-	}{
-		{"flac", "s32", 48000, "hires"}, {"flac", "s16", 44100, "lossless"},
-		{"alac", "s32p", 96000, "hires"}, {"wavpack", "s32", 192000, "hires"},
-		{"pcm_s24le", "s32", 48000, "hires"}, {"mp3", "floatp", 48000, ""},
-		{"aac", "float", 96000, ""}, {"flac", "", 48000, ""}, {"flac", "s32", 0, ""},
-	}
-	for _, item := range cases {
-		if got := decodedQuality(player.AudioInfo{Codec: item.codec, Format: item.format, SampleRate: item.rate}); got != item.want {
-			t.Fatalf("%s/%s/%d: %s != %s", item.codec, item.format, item.rate, got, item.want)
-		}
-	}
-}
-
-func TestDecodedQualityStreamAndSeek(t *testing.T) {
+// mpv 加载完成/跳转恢复后回填解码参数并校准进度锚点：来源不匹配的旧流结果
+// 丢弃，跳转后的恢复事件按实际位置重新对齐锚点。
+func TestPlaybackUpdate(t *testing.T) {
 	if _, err := exec.LookPath("mpv"); err != nil {
 		t.Skip("需要 mpv")
 	}
 	ffmpeg, err := exec.LookPath("ffmpeg")
 	if err != nil {
-		t.Skip("FLAC 集成测试需要 ffmpeg 生成音频")
+		t.Skip("解码参数集成测试需要 ffmpeg 生成 24-bit FLAC")
 	}
 	source := filepath.Join(t.TempDir(), "sample24.flac")
 	if output, err := exec.Command(ffmpeg, "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "12", "-c:a", "flac", "-sample_fmt", "s32", "-bits_per_raw_sample", "24", source).CombinedOutput(); err != nil {
@@ -197,7 +181,7 @@ func TestDecodedQualityStreamAndSeek(t *testing.T) {
 		t.Fatal(err)
 	}
 	deadline := time.After(5 * time.Second)
-	for s.playing.DecodedLevel == "" {
+	for s.playing.SampleRate == 0 {
 		select {
 		case result := <-s.results:
 			s.handleResult(result)
@@ -205,14 +189,15 @@ func TestDecodedQualityStreamAndSeek(t *testing.T) {
 			t.Fatal("未收到解码参数")
 		}
 	}
-	if s.playing.DecodedLevel != "hires" || s.playing.Level != "lossless" || s.playing.SampleRate != 48000 || s.playing.SampleFormat != "s32" {
-		t.Fatalf("24-bit/48 kHz FLAC 应校正为 Hi-Res 并保留接口等级: %+v", s.playing)
+	// 解码参数如实回填；接口等级原样保留，不再按解码参数校正。
+	if s.playing.Level != "lossless" || s.playing.Codec != "flac" || s.playing.SampleRate != 48000 || s.playing.SampleFormat != "s32" {
+		t.Fatalf("应回填 24-bit/48 kHz FLAC 的解码参数并保留接口等级: %+v", s.playing)
 	}
 	// 来源不匹配的结果不能覆盖当前曲目。
 	s.playURL = "https://example.test/new-stream"
-	s.playing.DecodedLevel = ""
+	s.playing.SampleRate = 0
 	s.handlePlaybackUpdate(playerPlaybackResult{source: p})
-	if s.playing.DecodedLevel != "" {
+	if s.playing.SampleRate != 0 {
 		t.Fatal("旧流结果应丢弃")
 	}
 	s.playURL = source
