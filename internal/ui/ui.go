@@ -109,8 +109,9 @@ type Model struct {
 	playerReturn page
 	playerList   listModel
 
-	st   ipc.State // 最新服务端状态快照
-	stAt time.Time // 快照接收时刻（播放位置本地外推的基准）
+	st        ipc.State // 最新服务端状态快照
+	stAt      time.Time // 快照接收时刻（播放位置本地外推的基准）
+	lastLevel string    // 最近一次后端报告的实际音质等级；切歌取址期间沿用，避免头部闪动
 
 	lyrics      []netease.LyricLine // 当前曲目歌词（按时间排序）
 	lyricSongID int64               // 歌词所属歌曲 ID
@@ -403,6 +404,12 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 	// 二维码会话变化：更新状态文案并按需重新渲染字符画。
 	if qrChanged(prev.QR, st.QR) {
 		cmds = append(cmds, m.updateQR(st.QR))
+	}
+
+	// 记住最近一次后端报告的实际等级：切歌拉取播放地址期间新曲目的等级未知
+	// （后端不伪造），头部据此沿用旧值而不是回退到偏好（见 headerRight）。
+	if st.Playing != nil && st.Playing.Level != "" {
+		m.lastLevel = st.Playing.Level
 	}
 
 	// 播放状态变化。
@@ -883,11 +890,16 @@ func (m Model) songsBody() bodyView {
 }
 
 // headerRight 构建头部右侧的次要信息：模式 · 音质 · 音量。
-// 音质显示当前曲目的实际等级，未播放时显示配置的偏好音质。
+// 音质显示当前曲目的实际等级；切歌取址期间等级未知，沿用最近一次的实际等级
+// （否则无损切无损会闪一次偏好的 Hi-Res）；没有当前曲目时显示配置的偏好音质。
 func (m Model) headerRight() string {
 	q := m.st.Quality
-	if m.st.Playing != nil && m.st.Playing.Level != "" {
-		q = m.st.Playing.Level
+	if p := m.st.Playing; p != nil {
+		if p.Level != "" {
+			q = p.Level
+		} else if m.lastLevel != "" {
+			q = m.lastLevel
+		}
 	}
 	return strings.Join([]string{
 		modeLabel(m.st.Queue.Mode),

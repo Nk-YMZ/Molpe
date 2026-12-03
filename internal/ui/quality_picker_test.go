@@ -12,6 +12,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 
 	"molpe/internal/ipc"
+	"molpe/internal/netease"
 )
 
 func qualityKey(code rune) tea.KeyPressMsg {
@@ -116,5 +117,36 @@ func TestQualityDecodeDetails(t *testing.T) {
 	}
 	if strings.Contains(screen, "接口标记") {
 		t.Fatal("不应再按解码参数校正音质或标注接口标记")
+	}
+}
+
+// 头部音质在切歌取址期间沿用上一首的实际等级：无损切无损纹丝不动，
+// 无损切 Hi-Res 只变一次，没有当前曲目时回到偏好。
+func TestHeaderQualitySticky(t *testing.T) {
+	m := Model{keys: defaultKeyMap()}
+	apply := func(st ipc.State) string {
+		_ = m.applyState(st)
+		return m.headerRight()
+	}
+	song := func(id int64, level string) *ipc.Playing {
+		return &ipc.Playing{Song: netease.Song{ID: id}, Level: level}
+	}
+	lossless := ipc.State{Quality: "hires", Playing: song(1, "lossless")}
+	if got := apply(lossless); !strings.Contains(got, "无损") || strings.Contains(got, "Hi-Res") {
+		t.Fatalf("已知实际等级时应显示无损: %s", got)
+	}
+	// 切歌：后端先推“加载中”快照，新曲目的等级要取到播放地址才有。
+	if got := apply(ipc.State{Quality: "hires", Loading: true, Playing: song(2, "")}); !strings.Contains(got, "无损") {
+		t.Fatalf("切歌取址期间应沿用上一首的实际等级，不回退到偏好: %s", got)
+	}
+	if got := apply(ipc.State{Quality: "hires", Playing: song(2, "lossless")}); !strings.Contains(got, "无损") {
+		t.Fatalf("新等级得知后应显示新等级: %s", got)
+	}
+	_ = apply(ipc.State{Quality: "hires", Loading: true, Playing: song(3, "")})
+	if got := apply(ipc.State{Quality: "hires", Playing: song(3, "hires")}); !strings.Contains(got, "Hi-Res") {
+		t.Fatalf("等级不同的歌曲应更新为新等级: %s", got)
+	}
+	if got := apply(ipc.State{Quality: "exhigh"}); !strings.Contains(got, "极高") {
+		t.Fatalf("没有当前曲目时应回到偏好音质: %s", got)
 	}
 }
