@@ -12,9 +12,9 @@ import (
 
 // songsView 二级菜单正文快照：右栏为歌单列表，左栏为在播曲目的封面与歌词。
 type songsView struct {
-	title, titleNote string         // 右栏标题：歌单名与曲目数
-	list             listView       // 歌单内歌曲，在播曲目带标记
-	nowPlaying       nowPlayingView // 左栏：封面与曲目信息；没有在播曲目时各文本为空
+	title, titleNote string          // 右栏标题：歌单名与曲目数
+	list             listView        // 歌单内歌曲，在播曲目带标记
+	nowPlaying       *nowPlayingView // 左栏：封面与曲目信息；没有在播曲目时为 nil
 }
 
 // nowPlayingView 左栏的封面与曲目信息。
@@ -59,7 +59,9 @@ func songsLayout(width, height, lyricLines int) songsGeometry {
 func renderSongs(s viewState, v songsView, sty styles, height int) string {
 	layout := songsLayout(s.width, height, s.lyricLines)
 	lyrics := renderLyrics(s.lyrics, s.lyricCur, layout.lyricHeight, layout.leftWidth, sty)
-	if len(s.lyrics) == 0 {
+	if v.nowPlaying == nil {
+		lyrics = "" // 没有在播曲目：左栏封面位已有「未在播放」说明，歌词区不再重复提示
+	} else if len(s.lyrics) == 0 {
 		lyrics = centerLine(sty.Muted.Render("暂无歌词"), layout.leftWidth)
 	}
 	lyrics = fixHeight(lyrics, layout.lyricHeight)
@@ -73,8 +75,11 @@ func renderSongs(s viewState, v songsView, sty styles, height int) string {
 }
 
 // renderNowPlaying 渲染左栏：封面（或终端图片占位符，均无时居中显示说明文字）、
-// 居中的曲名/艺术家/专辑，其下是歌词。
-func renderNowPlaying(np nowPlayingView, lyrics string, layout songsGeometry, sty styles) string {
+// 居中的曲名/艺术家/专辑，其下是歌词。没有在播曲目时只在封面位显示「未在播放」。
+func renderNowPlaying(np *nowPlayingView, lyrics string, layout songsGeometry, sty styles) string {
+	if np == nil {
+		np = &nowPlayingView{coverStatus: "未在播放"}
+	}
 	art := np.art
 	if art == "" {
 		art = lipgloss.Place(layout.coverWidth, layout.coverHeight, lipgloss.Center, lipgloss.Center,

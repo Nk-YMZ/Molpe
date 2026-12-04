@@ -217,16 +217,14 @@ func (m *Model) refreshCoverArt() {
 }
 
 // nowPlaying 汇总在播曲目在左栏的呈现：曲目信息，以及封面此刻的状态——色块字符画、
-// 终端图片占位符（图片已确认）、或不可用时的说明文字。没有在播曲目时只给一句提示。
+// 终端图片占位符（图片已确认）、或不可用时的说明文字；没有在播曲目时为 nil。
 // 供内嵌封面的页面（二级菜单）产出快照时调用。
-func (m *Model) nowPlaying() nowPlayingView {
-	np := nowPlayingView{coverStatus: "未在播放"}
+func (m *Model) nowPlaying() *nowPlayingView {
 	p := m.st.Playing
 	if p == nil {
-		return np
+		return nil
 	}
-	np.title, np.artist, np.album = p.Song.Name, p.Song.Artists, p.Song.Album
-	np.coverStatus = "暂无专辑封面"
+	np := &nowPlayingView{title: p.Song.Name, artist: p.Song.Artists, album: p.Song.Album, coverStatus: "暂无专辑封面"}
 	if m.cover.loading {
 		np.coverStatus = "正在加载封面…"
 	} else if m.cover.failed {

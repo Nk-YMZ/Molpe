@@ -201,6 +201,40 @@ func TestHandleLoginKeepsAccountOnError(t *testing.T) {
 	}
 }
 
+// TestLoginFillInLyrics 启动恢复的待播曲目没有歌词（歌词原本只在取到播放地址后拉取），
+// 登录态确认后应补拉；已有歌词时不重复拉取。
+func TestLoginFillInLyrics(t *testing.T) {
+	client, err := netease.NewClient(filepath.Join(t.TempDir(), "session.json"))
+	if err != nil {
+		t.Fatalf("创建客户端失败: %v", err)
+	}
+	// 入口指向不可达地址：拉取立即失败，结果仍回到事件循环，足以证明拉取已发起。
+	client.SetEndpoints([]string{"http://127.0.0.1:1"})
+	s := &Server{
+		client:  client,
+		queue:   queue.New(nil, queue.ModeLoop, queue.Options{}),
+		quality: "lossless",
+		results: make(chan any, 8),
+		playing: &ipc.Playing{Song: netease.Song{ID: 1, Name: "歌"}},
+	}
+	s.handleLogin(loginResult{account: &netease.Account{ID: 7}, startup: true})
+	select {
+	case res := <-s.results:
+		if lr, ok := res.(lyricsResult); !ok || lr.songID != 1 || lr.err == nil {
+			t.Fatalf("登录确认后应补拉待播曲目的歌词: %+v", res)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("登录确认后未补拉待播曲目的歌词")
+	}
+	s.handleResult(lyricsResult{songID: 1, lines: []netease.LyricLine{{Time: 1, Text: "词"}}})
+	s.handleLogin(loginResult{account: &netease.Account{ID: 7}})
+	select {
+	case res := <-s.results:
+		t.Fatalf("已有歌词时不应重复拉取: %+v", res)
+	case <-time.After(200 * time.Millisecond):
+	}
+}
+
 // TestQRCheckRejected 二维码轮询被服务端明确拒绝（如风控）：停止轮询并
 // 清掉当前二维码，等待手动刷新；网络异常则继续静默轮询。
 func TestQRCheckRejected(t *testing.T) {

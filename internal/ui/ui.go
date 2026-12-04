@@ -244,9 +244,12 @@ func (m Model) Init() tea.Cmd {
 	return tea.Batch(listenServerCmd(m.srv), m.initCmd, m.graphics.init())
 }
 
+// Update 是 Bubble Tea 入口：处理一次消息后对齐封面与终端图片。两者都是幂等的对账，
+// 没有变化就不做事；放在这里而不是各处理分支里，页面切换、状态推送、窗口变化、
+// 刷新就都自动覆盖，不会漏掉某个入口。
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	cmd := m.handle(msg)
-	return m, tea.Batch(cmd, m.syncGraphics())
+	return m, tea.Batch(cmd, m.syncCover(), m.syncGraphics())
 }
 
 // handle 是 Update 之外的统一入口：原地修改 Model，只返回需要执行的 Cmd。
@@ -265,7 +268,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		if m.quality.open {
 			m.quality.list.SetHeight(qualityPickerHeight(m.height))
 		}
-		return tea.Batch(m.syncCover(), m.current().update(m, msg))
+		return m.current().update(m, msg)
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case serverEventMsg:
@@ -419,7 +422,6 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 			m.popup.ensureVisible()
 		}
 	}
-	cmds = append(cmds, m.syncCover())
 	return tea.Batch(cmds...)
 }
 
@@ -538,7 +540,7 @@ func (m Model) listHeight() int {
 func (m *Model) globalRefresh() tea.Cmd {
 	_ = m.srv.Send(ipc.TRefresh, nil)
 	m.cover.failed = false
-	cmds := []tea.Cmd{m.syncCover()}
+	var cmds []tea.Cmd
 	for _, s := range m.stack {
 		cmds = append(cmds, s.reload(m))
 	}

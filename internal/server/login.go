@@ -56,7 +56,8 @@ func (s *Server) checkLogin(startup bool) {
 // handleLogin 处理登录态查询结果。网络错误与“确认未登录”严格区分：
 // 查询失败保留现有登录态（仅提示），只有确认未登录才清除账号；
 // 确认未登录且无可用二维码会话（无会话或已过期）时自动重建，
-// 覆盖启动与全局刷新两个入口。
+// 覆盖启动与全局刷新两个入口。确认已登录且有当前曲目时收尾：
+// 启动时按配置自动续播，否则为尚无歌词的待播曲目补拉歌词。
 func (s *Server) handleLogin(r loginResult) {
 	s.checked = true
 	if r.err != nil {
@@ -78,10 +79,19 @@ func (s *Server) handleLogin(r loginResult) {
 		s.newQR()
 	}
 	s.pushState()
-	if r.startup && r.account != nil && s.autoPlay && s.playing != nil {
-		// 配置开启自动开播时，继续播放上次退出时的歌曲。
+	if s.account == nil || s.playing == nil {
+		return
+	}
+	if r.startup && s.autoPlay {
+		// 配置开启自动开播时，继续播放上次退出时的歌曲（歌词随播放地址一起拉取）。
 		s.paused = false
 		s.playSong(s.playing.Song)
+		return
+	}
+	// 歌词原本只在取到播放地址后才拉取；启动恢复或扫码登录后的待播曲目在这里补拉，
+	// 界面才不会在“有当前曲”的同时显示“暂无歌词”。加载中/等待重试的曲目走各自的路。
+	if !s.loading && s.retrySong == nil && s.lyricsSongID != s.playing.Song.ID {
+		s.fetchLyrics(s.playing.Song.ID)
 	}
 }
 

@@ -193,6 +193,29 @@ func TestCoverState(t *testing.T) {
 	}
 }
 
+// TestEnterSongsLoadsCover 进入二级菜单这个动作本身就会触发当前曲目封面的加载，
+// 不再等下一次状态推送（冷启动恢复的待播曲目也能在进页时立即补齐封面）。
+func TestEnterSongsLoadsCover(t *testing.T) {
+	lists := &playlistsScreen{}
+	lists.list.SetItems([]netease.Playlist{{ID: 1, Name: "歌单"}})
+	m := Model{keys: defaultKeyMap(), stack: []screen{lists}, st: ipc.State{Playing: &ipc.Playing{Song: netease.Song{ID: 1, CoverURL: "https://example.test/a"}}}}
+	next, _ := m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEnter}))
+	m = next.(Model)
+	if _, ok := m.current().(*songsScreen); !ok || !m.cover.loading || m.cover.url != "https://example.test/a" {
+		t.Fatal("进入二级菜单应立即开始加载当前曲目封面")
+	}
+	m.cover.cancel()
+	// 离开二级菜单后不再为当前曲目发起下载。
+	next, _ = m.Update(tea.KeyPressMsg(tea.Key{Code: tea.KeyEscape}))
+	m = next.(Model)
+	m.st.Playing = &ipc.Playing{Song: netease.Song{ID: 2, CoverURL: "https://example.test/b"}}
+	next, _ = m.Update(serverEventMsg(ipc.NewMessage(0, ipc.TState, m.st)))
+	m = next.(Model)
+	if m.cover.loading {
+		t.Fatal("不在内嵌封面的页面不应下载封面")
+	}
+}
+
 func TestSongsLayout(t *testing.T) {
 	for _, lyricLines := range []int{1, 5, 15} {
 		for _, size := range [][2]int{{300, 90}, {180, 52}, {146, 41}, {120, 40}, {80, 24}, {60, 20}, {40, 14}, {20, 10}} {

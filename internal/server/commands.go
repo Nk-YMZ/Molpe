@@ -99,17 +99,15 @@ func (s *Server) handleMessage(msg ipc.Message) {
 }
 
 // refresh 全局刷新（前端 r 键，自救入口）：重新对齐后端持有的状态并推送
-// 全量快照。幂等、不中断播放与队列：催动等待中的网络重试、补拉缺失的
-// 歌词、重新确认登录态（确认未登录时自动重建二维码会话，见 handleLogin）。
+// 全量快照。幂等、不中断播放与队列：催动等待中的网络重试、重置歌词重试预算、
+// 重新确认登录态（确认未登录时自动重建二维码会话，确认已登录则为缺歌词的
+// 当前曲目补拉，见 handleLogin）。
 func (s *Server) refresh() {
 	if s.retrySong != nil {
 		// 等待网络重试中：立即重试，不等定时器。
 		s.retryNow()
 	}
-	if s.playing != nil && !s.loading && s.retrySong == nil && s.lyricsSongID != s.playing.Song.ID {
-		s.lyricsAttempt = 0 // 手动刷新：重置重试计数
-		s.fetchLyrics(s.playing.Song.ID)
-	}
+	s.lyricsAttempt = 0 // 手动刷新：重试预算归零，此前因失败放弃的歌词可再次补拉
 	s.checkLogin(false)
 	s.pushState()
 }
