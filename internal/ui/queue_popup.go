@@ -181,10 +181,10 @@ func upcomingSongs(st ipc.State) (base int, songs []netease.Song) {
 }
 
 // updatePopup 处理弹窗打开时的按键。
-func (m Model) updatePopup(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m *Model) updatePopup(msg tea.KeyPressMsg) tea.Cmd {
 	p := &m.popup
-	if nm, cmd, ok := m.quitKey(msg); ok {
-		return nm, cmd
+	if cmd, ok := m.quitKey(msg); ok {
+		return cmd
 	}
 	switch {
 	case key.Matches(msg, m.keys.Queue), key.Matches(msg, m.keys.Back):
@@ -196,7 +196,7 @@ func (m Model) updatePopup(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Delete):
 		m.deletePopupRow()
 	}
-	return m, nil
+	return nil
 }
 
 // deletePopupRow 删除光标选中的曲目（通知后端执行）：历史/下一首队列/

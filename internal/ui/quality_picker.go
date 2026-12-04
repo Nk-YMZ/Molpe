@@ -25,9 +25,9 @@ func (m *Model) openQualityPicker() {
 	m.quality.open = true
 }
 
-func (m Model) updateQualityPicker(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if nm, cmd, ok := m.quitKey(msg); ok {
-		return nm, cmd
+func (m *Model) updateQualityPicker(msg tea.KeyPressMsg) tea.Cmd {
+	if cmd, ok := m.quitKey(msg); ok {
+		return cmd
 	}
 	switch {
 	case key.Matches(msg, m.keys.Quality), key.Matches(msg, m.keys.Back):
@@ -43,12 +43,12 @@ func (m Model) updateQualityPicker(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Enter):
 		level, ok := m.quality.list.Selected()
 		if !ok {
-			return m, nil
+			return nil
 		}
 		if err := m.srv.Send(ipc.TSetQuality, ipc.QualityCmd{Quality: level}); err != nil {
-			return m, m.setNote("切换音质失败："+err.Error(), true)
+			return m.setNote("切换音质失败："+err.Error(), true)
 		}
 		m.quality.open = false
 	}
-	return m, nil
+	return nil
 }

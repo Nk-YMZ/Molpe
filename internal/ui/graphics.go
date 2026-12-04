@@ -144,7 +144,7 @@ func encodeGraphics(img image.Image, id, width, height int) (string, error) {
 	return out.String(), err
 }
 
-func (m Model) handleGraphics(msg tea.Msg) (tea.Model, tea.Cmd) {
+func (m *Model) handleGraphics(msg tea.Msg) tea.Cmd {
 	g := &m.graphics
 	switch msg := msg.(type) {
 	case tea.ColorProfileMsg:
@@ -170,34 +170,34 @@ func (m Model) handleGraphics(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		default:
 			if !g.owns(id) {
-				return m, nil
+				return nil
 			}
 			if id != g.id {
-				return m, deleteGraphics(id)
+				return deleteGraphics(id)
 			}
 			if !ok {
 				g.failed = true
 				cmd := g.clear()
-				return m, cmd
+				return cmd
 			}
 			g.ready = true
 		}
 	case graphicsEncodedMsg:
 		if msg.id != g.id {
-			return m, nil
+			return nil
 		}
 		if msg.err != nil {
 			g.failed = true
 			cmd := g.clear()
-			return m, cmd
+			return cmd
 		}
-		return m, tea.Batch(tea.Raw(msg.data), tea.Tick(2*time.Second, func(time.Time) tea.Msg { return graphicsTimeoutMsg{id: msg.id} }))
+		return tea.Batch(tea.Raw(msg.data), tea.Tick(2*time.Second, func(time.Time) tea.Msg { return graphicsTimeoutMsg{id: msg.id} }))
 	case graphicsTimeoutMsg:
 		if msg.id == g.id && !g.ready {
 			g.failed = true
 			cmd := g.clear()
-			return m, cmd
+			return cmd
 		}
 	}
-	return m, nil
+	return nil
 }

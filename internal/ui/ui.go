@@ -206,17 +206,17 @@ func (m Model) Init() tea.Cmd {
 }
 
 func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	next, cmd := m.update(msg)
-	model := next.(Model)
-	graphicsCmd := model.syncGraphics()
-	return model, tea.Batch(cmd, graphicsCmd)
+	cmd := m.handle(msg)
+	return m, tea.Batch(cmd, m.syncGraphics())
 }
 
-func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
+// handle 是 Update 之外的统一入口：原地修改 Model，只返回需要执行的 Cmd。
+// 共享的播放状态、定时器与弹窗在此处理；其余消息交给当前页面（见 handleKey）
+// 与图片协商（见 handleGraphics）。
+func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.width = msg.Width
-		m.height = msg.Height
+		m.width, m.height = msg.Width, msg.Height
 		m.playlists.list.SetHeight(m.listHeight())
 		m.songs.list.SetHeight(songsLayout(m.width, m.songsBodyHeight(), m.lyricLines).listHeight)
 		if m.popup.open {
@@ -229,7 +229,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if m.quality.open {
 			m.quality.list.SetHeight(qualityPickerHeight(m.height))
 		}
-		return m, m.syncCover()
+		return m.syncCover()
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case serverEventMsg:
@@ -238,56 +238,55 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		// 连接中断（后端可能在自动重启）：尝试重连，超时后退出。
 		m.reconnecting = true
 		m.errNote = "与播放服务的连接中断，正在重连…"
-		return m, m.reconnectCmd()
+		return m.reconnectCmd()
 	case reconnectedMsg:
 		m.reconnecting = false
 		m.errNote = ""
 		m.srv = msg.client
 		cmd := m.applyState(msg.st)
-		return m, tea.Batch(cmd, listenServerCmd(m.srv), m.globalRefresh())
+		return tea.Batch(cmd, listenServerCmd(m.srv), m.globalRefresh())
 	case reconnectFailedMsg:
 		m.reconnecting = false
 		m.serverGone = true
-		cmd := m.quitGraphics()
-		return m, cmd
+		return m.quitGraphics()
 	case playlistsFetchedMsg:
 		m.playlists.loading = false
 		m.playlists.err = msg.err
 		if msg.err == nil {
 			m.playlists.list.SetItems(msg.playlists)
-			return m, nil
+			return nil
 		}
 		// 拉取失败：自动重试直到成功（重试本身即网络探测）。
-		return m, m.schedulePlaylistsRetry()
+		return m.schedulePlaylistsRetry()
 	case playlistsRetryMsg:
 		// 已成功、正在拉取或已有新失败（新定时器已安排）时不重复发起。
 		if m.playlists.err == nil || m.playlists.loading {
-			return m, nil
+			return nil
 		}
 		m.playlists.loading = true
-		return m, fetchPlaylistsCmd(m.srv)
+		return fetchPlaylistsCmd(m.srv)
 	case songsFetchedMsg:
 		// 过期响应（快速切换歌单时先发出的慢请求）直接丢弃。
 		if msg.playlistID != m.songs.playlist.ID {
-			return m, nil
+			return nil
 		}
 		m.songs.loading = false
 		m.songs.err = msg.err
 		if msg.err == nil {
 			m.songs.list.SetItems(msg.songs)
 			m.followCurrent()
-			return m, nil
+			return nil
 		}
-		return m, m.scheduleSongsRetry(msg.playlistID)
+		return m.scheduleSongsRetry(msg.playlistID)
 	case songsRetryMsg:
 		// 离开歌曲页后不再后台重试（重新进入歌单会触发全新拉取）。
 		if m.page != pageSongs || msg.playlistID != m.songs.playlist.ID || m.songs.err == nil || m.songs.loading {
-			return m, nil
+			return nil
 		}
 		m.songs.loading = true
-		return m, fetchSongsCmd(m.srv, msg.playlistID)
+		return fetchSongsCmd(m.srv, msg.playlistID)
 	case lyricsMsg:
-		return m.handleLyrics(msg)
+		return m.applyLyrics(msg)
 	case coverLoadedMsg:
 		if msg.url == m.cover.url && msg.seq == m.cover.seq {
 			m.cover.image, m.cover.loading, m.cover.failed = msg.image, false, msg.err != nil
@@ -298,32 +297,30 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.cover.art = ""
 			m.refreshCoverArt()
 		}
-		return m, nil
 	case lyricTickMsg:
 		if msg.seq != m.lyricSeq {
-			return m, nil // 过期定时器（暂停/切歌后残留）
+			return nil // 过期定时器（暂停/切歌后残留）
 		}
 		m.lyricTicking = false
-		return m, m.scheduleLyricTick()
+		return m.scheduleLyricTick()
 	case progressTickMsg:
 		if msg.seq != m.progressSeq {
-			return m, nil // 过期定时器（暂停/切歌后残留）
+			return nil // 过期定时器（暂停/切歌后残留）
 		}
 		m.progressTicking = false
-		return m, m.scheduleProgressTick()
+		return m.scheduleProgressTick()
 	case noteExpiredMsg:
 		if msg.id == m.noteID {
 			m.note = ""
 			m.noteIsErr = false
 		}
-		return m, nil
 	case revealTickMsg:
 		if msg.seq != m.revealSeq {
-			return m, nil // 过期定时器（切歌后残留）
+			return nil // 过期定时器（切歌后残留）
 		}
 		m.revealTicking = false
 		m.revealN++
-		return m, m.scheduleRevealTick()
+		return m.scheduleRevealTick()
 	case qrArtMsg:
 		if msg.url == m.login.renderedURL {
 			m.login.art = msg.art
@@ -331,20 +328,20 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.login.status = "渲染二维码失败：" + msg.err.Error()
 			}
 		}
-		return m, m.scheduleLoginTick()
+		return m.scheduleLoginTick()
 	case loginTickMsg:
 		m.loginTicking = false
 		if m.page != pageLogin {
-			return m, nil
+			return nil
 		}
 		m.login.frame++
-		return m, m.scheduleLoginTick()
+		return m.scheduleLoginTick()
 	}
 	return m.handleGraphics(msg)
 }
 
 // handleServerEvent 处理后端推送的事件，并重新挂起事件监听。
-func (m Model) handleServerEvent(msg ipc.Message) (tea.Model, tea.Cmd) {
+func (m *Model) handleServerEvent(msg ipc.Message) tea.Cmd {
 	listen := listenServerCmd(m.srv)
 	var cmd tea.Cmd
 	switch msg.Type {
@@ -364,7 +361,7 @@ func (m Model) handleServerEvent(msg ipc.Message) (tea.Model, tea.Cmd) {
 			cmd = m.applyLyrics(lm)
 		}
 	}
-	return m, tea.Batch(cmd, listen)
+	return tea.Batch(cmd, listen)
 }
 
 // applyState 应用后端推送的状态快照：页面流转、切歌重置、定时器调度。
@@ -462,7 +459,7 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	if m.quality.open {
 		return m.updateQualityPicker(msg)
 	}
@@ -474,26 +471,26 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m.updatePopup(msg)
 	}
 
-	if nm, cmd, ok := m.quitKey(msg); ok {
-		return nm, cmd
+	if cmd, ok := m.quitKey(msg); ok {
+		return cmd
 	}
 
 	// 全局刷新（自救）：任何页面可用，强制前后端重新对齐所有状态，
 	// 不影响当前播放与队列。
 	if key.Matches(msg, m.keys.Refresh) {
-		return m, m.globalRefresh()
+		return m.globalRefresh()
 	}
 	if key.Matches(msg, m.keys.Quality) {
 		if !m.st.QualitySelection {
-			return m, m.setNote("后端版本较旧，请按 q 完全退出并重新打开 Molpe", true)
+			return m.setNote("后端版本较旧，请按 q 完全退出并重新打开 Molpe", true)
 		}
 		m.openQualityPicker()
-		return m, nil
+		return nil
 	}
 
 	if key.Matches(msg, m.keys.Toggle) && m.st.Playing != nil {
 		_ = m.srv.Send(ipc.TToggle, nil)
-		return m, nil
+		return nil
 	}
 
 	// 队列与音量控制在非登录页全局可用。
@@ -501,34 +498,34 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		switch {
 		case key.Matches(msg, m.keys.Queue):
 			if m.st.Playing == nil {
-				return m, m.setNote("当前没有正在播放的曲目", false)
+				return m.setNote("当前没有正在播放的曲目", false)
 			}
 			m.openQueuePopup()
-			return m, nil
+			return nil
 		case key.Matches(msg, m.keys.Next):
 			_ = m.srv.Send(ipc.TNext, nil)
-			return m, nil
+			return nil
 		case key.Matches(msg, m.keys.Prev):
 			_ = m.srv.Send(ipc.TPrev, nil)
-			return m, nil
+			return nil
 		case key.Matches(msg, m.keys.ModeCycle):
 			_ = m.srv.Send(ipc.TCycleMode, nil)
-			return m, nil
+			return nil
 		case key.Matches(msg, m.keys.Theme):
 			m.openThemePicker()
-			return m, nil
+			return nil
 		case key.Matches(msg, m.keys.VolumeUp):
 			_ = m.srv.Send(ipc.TVolumeDelta, ipc.VolumeCmd{Delta: m.volumeStep})
-			return m, nil
+			return nil
 		case key.Matches(msg, m.keys.VolumeDown):
 			_ = m.srv.Send(ipc.TVolumeDelta, ipc.VolumeCmd{Delta: -m.volumeStep})
-			return m, nil
+			return nil
 		case key.Matches(msg, m.keys.SeekBack):
 			_ = m.srv.Send(ipc.TSeek, ipc.SeekCmd{OffsetMs: -int64(m.seekStep) * 1000})
-			return m, nil
+			return nil
 		case key.Matches(msg, m.keys.SeekFwd):
 			_ = m.srv.Send(ipc.TSeek, ipc.SeekCmd{OffsetMs: int64(m.seekStep) * 1000})
-			return m, nil
+			return nil
 		}
 	}
 
@@ -546,12 +543,12 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case key.Matches(msg, m.keys.Enter):
 			p, ok := m.playlists.list.Selected()
 			if !ok {
-				return m, nil
+				return nil
 			}
 			m.songs = songsPage{playlist: p, loading: true}
 			m.songs.list.SetHeight(songsLayout(m.width, m.songsBodyHeight(), m.lyricLines).listHeight)
 			m.page = pageSongs
-			return m, m.fetchSongs(p.ID)
+			return m.fetchSongs(p.ID)
 		}
 	case pageSongs:
 		switch {
@@ -568,31 +565,29 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case key.Matches(msg, m.keys.Enter), key.Matches(msg, m.keys.PlayNext):
 			song, ok := m.songs.list.Selected()
 			if !ok {
-				return m, nil
+				return nil
 			}
 			if key.Matches(msg, m.keys.PlayNext) {
 				_ = m.srv.Send(ipc.TPlayNext, ipc.PlayNextCmd{Song: song})
 			} else if err := m.srv.Send(ipc.TPlaySong, ipc.PlaySongCmd{Playlist: m.songs.list.Items(), Song: song}); err != nil {
-				return m, m.setNote("播放失败："+err.Error(), true)
+				return m.setNote("播放失败："+err.Error(), true)
 			}
 		}
 	}
-	return m, nil
+	return nil
 }
 
 // quitKey 处理退出类按键：q 完全退出（通知后端停止播放并结束），
 // Q 转入后台（仅关闭界面，后端继续播放）。ok 表示按键已被消费。
-func (m Model) quitKey(msg tea.KeyPressMsg) (nm Model, cmd tea.Cmd, ok bool) {
+func (m *Model) quitKey(msg tea.KeyPressMsg) (cmd tea.Cmd, ok bool) {
 	switch {
 	case key.Matches(msg, m.keys.Quit):
 		_ = m.srv.Send(ipc.TShutdown, nil)
-		cmd = m.quitGraphics()
-		return m, cmd, true
+		return m.quitGraphics(), true
 	case key.Matches(msg, m.keys.Detach):
-		cmd = m.quitGraphics()
-		return m, cmd, true
+		return m.quitGraphics(), true
 	}
-	return m, nil, false
+	return nil, false
 }
 
 // noteTTL 状态栏普通提示的展示时长，到期后恢复显示播放信息。
@@ -714,15 +709,6 @@ func (m Model) buildViewState() viewState {
 	}
 	if m.quality.open {
 		l := m.quality.list
-		s.quality = &qualityPickerView{
-			list: l.snapshot(func(_ int, level string) listItemView {
-				it := listItemView{primary: qualityLabel(level)}
-				if level == m.st.Quality {
-					it.right = "当前偏好"
-				}
-				return it
-			}),
-		}
 		actual := "播放后显示实际音质"
 		if m.st.Loading {
 			actual = "正在加载所选音质…"

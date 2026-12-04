@@ -36,11 +36,6 @@ func (m *Model) resetLyricTick() tea.Cmd {
 	return m.scheduleLyricTick()
 }
 
-// handleLyrics 处理歌词消息（Update 分支入口）。
-func (m Model) handleLyrics(msg lyricsMsg) (tea.Model, tea.Cmd) {
-	return m, m.applyLyrics(msg)
-}
-
 // scheduleLyricTick 安排歌词滚动定时器：按下一句歌词的时间戳精确定时
 // （每句歌词只唤醒一次，避免固定频率轮询空耗电量）；暂停、无歌词、
 // 已是最后一句时不启动。已在运行时不重复启动。

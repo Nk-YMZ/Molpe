@@ -253,8 +253,7 @@ func TestSongsListState(t *testing.T) {
 	if m.songs.list.cursor != 1 {
 		t.Fatal("加载完成后光标应定位到当前曲")
 	}
-	next, _ := m.handleKey(qualityKey('j'))
-	m = next.(Model)
+	m.handleKey(qualityKey('j'))
 	if m.songs.list.cursor != 2 {
 		t.Fatal("j 应选择下一行")
 	}
@@ -266,13 +265,12 @@ func TestSongsListState(t *testing.T) {
 	if list.cursor != 2 || !list.items[1].current || list.items[2].current {
 		t.Fatal("当前播放标记应独立于选择光标")
 	}
-	next, _ = m.Update(tea.WindowSizeMsg{Width: 40, Height: 14})
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 40, Height: 14})
 	m = next.(Model)
 	if m.songs.list.cursor != 2 {
 		t.Fatal("缩放应保留选择")
 	}
-	next, _ = m.handleKey(qualityKey('k'))
-	m = next.(Model)
+	m.handleKey(qualityKey('k'))
 	if m.songs.list.cursor != 1 {
 		t.Fatal("k 应选择上一行")
 	}
@@ -282,13 +280,12 @@ func TestSongsListState(t *testing.T) {
 	if m.songs.list.cursor != 2 {
 		t.Fatal("切歌应定位当前曲")
 	}
-	next, _ = m.handleKey(qualityKey('g'))
-	m = next.(Model)
+	m.handleKey(qualityKey('g'))
 	if m.songs.list.cursor != 0 {
 		t.Fatal("g 应跳转顶部")
 	}
-	next, _ = m.handleKey(qualityKey('G'))
-	if next.(Model).songs.list.cursor != 2 {
+	m.handleKey(qualityKey('G'))
+	if m.songs.list.cursor != 2 {
 		t.Fatal("G 应跳转底部")
 	}
 }
@@ -328,8 +325,7 @@ func TestPlayerListCommands(t *testing.T) {
 	m.songs.list.SetItems(songs)
 	m.songs.list.Move(1)
 	for _, code := range []rune{tea.KeyEnter, 'n'} {
-		next, _ := m.handleKey(qualityKey(code))
-		m = next.(Model)
+		m.handleKey(qualityKey(code))
 		select {
 		case msg := <-commands:
 			if code == tea.KeyEnter {

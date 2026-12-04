@@ -42,9 +42,9 @@ func (m *Model) openThemePicker() {
 }
 
 // updatePicker 处理主题选择弹窗打开时的按键。
-func (m Model) updatePicker(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	if nm, cmd, ok := m.quitKey(msg); ok {
-		return nm, cmd
+func (m *Model) updatePicker(msg tea.KeyPressMsg) tea.Cmd {
+	if cmd, ok := m.quitKey(msg); ok {
+		return cmd
 	}
 	switch {
 	case key.Matches(msg, m.keys.Theme), key.Matches(msg, m.keys.Back):
@@ -61,11 +61,11 @@ func (m Model) updatePicker(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		name, ok := m.picker.list.Selected()
 		m.picker.open = false
 		if !ok {
-			return m, nil
+			return nil
 		}
-		return m, m.applyTheme(name)
+		return m.applyTheme(name)
 	}
-	return m, nil
+	return nil
 }
 
 // applyTheme 加载并应用主题：重建样式并通知后端持久化主题名

@@ -46,15 +46,13 @@ func TestQualityKeys(t *testing.T) {
 	}
 	defer client.Close()
 	m := Model{srv: client, st: state, keys: defaultKeyMap(), width: 80, height: 30, page: pageLogin}
-	next, _ := m.handleKey(qualityKey('a'))
-	m = next.(Model)
+	m.handleKey(qualityKey('a'))
 	if !m.quality.open || m.quality.list.cursor != 4 {
 		t.Fatal("a 应打开音质弹窗，并定位到当前偏好")
 	}
-	next, _ = m.handleKey(qualityKey(tea.KeyUp))
-	m = next.(Model)
-	next, _ = m.handleKey(qualityKey(tea.KeyEnter))
-	if next.(Model).quality.open {
+	m.handleKey(qualityKey(tea.KeyUp))
+	m.handleKey(qualityKey(tea.KeyEnter))
+	if m.quality.open {
 		t.Fatal("确认后应关闭弹窗")
 	}
 	select {
@@ -71,14 +69,12 @@ func TestQualityKeys(t *testing.T) {
 func TestQualityCancel(t *testing.T) {
 	m := Model{st: ipc.State{Quality: "hires", QualitySelection: true}, keys: defaultKeyMap(), height: 30}
 	m.openQualityPicker()
-	next, _ := m.handleKey(qualityKey(tea.KeyEscape))
-	m = next.(Model)
+	m.handleKey(qualityKey(tea.KeyEscape))
 	if m.quality.open || m.st.Quality != "hires" {
 		t.Fatal("取消应保持原音质")
 	}
 	m.st.QualitySelection = false
-	next, _ = m.handleKey(qualityKey('a'))
-	m = next.(Model)
+	m.handleKey(qualityKey('a'))
 	if m.quality.open || !strings.Contains(m.note, "后端版本较旧") {
 		t.Fatal("连接旧后端时应提示重启，避免静默忽略选择")
 	}
