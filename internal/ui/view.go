@@ -2,7 +2,7 @@
 // 交互层在 View 前先把 Model 收敛为 viewState 纯数据快照，渲染函数只消费
 // 快照与 styles，不接触 netease/queue 等内部类型。
 //
-// 本文件只画界面框架：头部、分隔线、正文区分发、歌词区、进度条、状态栏、帮助行。
+// 本文件只画界面框架：头部、分隔线、正文区分发、歌词区、播放信息块（音符舞台、歌名行、进度线）、帮助行。
 // 各界面与控件的渲染在各自的 *_view.go：列表（list_view）、二级菜单（songs_view）、
 // 登录页（login_view）、弹窗（popups_view）、封面与终端图片（cover_view）。
 //
@@ -23,10 +23,10 @@ import (
 )
 
 // chromeFixed 是正文区之外固定占用的行数：
-// 头部(1) + 分隔线(1) + 空行(1) + 进度(1) + 状态(1) + 帮助(1)。
+// 头部(1) + 分隔线(1) + 空行(1) + 音符舞台(1) + 歌名行(1) + 进度线(1) + 帮助(1)。
 // 歌词区行数与各区块间距（来自配置）另计。
 // 交互层按同一常量计算列表高度。
-const chromeFixed = 6
+const chromeFixed = 7
 
 type bodyKind int
 
@@ -53,8 +53,11 @@ type statusView struct {
 	err      string // 非空时整行替换
 	playing  bool
 	paused   bool
-	track    string // "歌名 - 艺术家"（可能处于逐字出现中，仅含已出现部分）
-	pos      int    // 歌单内位置（从 1 计），0 表示不在歌单
+	frame    int     // 音符动画的帧序号（播放中推进）
+	elapsed  float64 // 已播放秒数
+	duration float64 // 总时长秒数，0 表示未知
+	track    string  // "歌名 - 艺术家"（可能处于逐字出现中，仅含已出现部分）
+	pos      int     // 歌单内位置（从 1 计），0 表示不在歌单
 	total    int
 	nextUp   int    // 待播数量
 	netRetry bool   // 播放失败等待网络自动重试中
@@ -84,7 +87,7 @@ type viewState struct {
 	lyricCur         int      // 当前歌词行下标，-1 表示尚未到第一句
 	lyricLines       int      // 歌词显示总行数
 	gapAbove         int      // 歌词区与正文区之间的空行数
-	gapBelow         int      // 歌词区与进度条之间的空行数
+	gapBelow         int      // 歌词区与歌曲信息之间的空行数
 	playbackGapBelow int      // 播放信息块与操作帮助行之间的空行数
 
 	progress progressView
@@ -126,10 +129,12 @@ func renderContent(s viewState, sty styles) string {
 	for range s.gapBelow {
 		blocks = append(blocks, "")
 	}
+	// 播放信息块：音符舞台行在上（跳起的音符），歌名行在下（右侧带时间），进度线像它的下划线；
+	// 歌名行按窗口宽度截断。
 	blocks = append(blocks,
+		renderStage(s.status, sty),
+		ansi.Truncate(renderStatus(s.status, s.width, sty), max(1, s.width), ""),
 		renderProgress(s.progress, s.width, sty),
-
-		ansi.Truncate(renderStatus(s.status, sty), max(1, s.width), ""),
 	)
 	for range s.playbackGapBelow {
 		blocks = append(blocks, "")
@@ -211,24 +216,35 @@ func renderBody(s viewState, sty styles, bodyH int) string {
 	}
 }
 
-// renderStatus 渲染状态栏：常驻正在播放的核心信息，操作提示追加其后；
-// 仅错误提示会整行替换。
-func renderStatus(st statusView, sty styles) string {
+// renderStage 渲染音符舞台行：跳到上面的音符画在歌名行指示区的正上方，其余为空；
+// 无播放或错误提示接管歌名行时整行留空。
+func renderStage(st statusView, sty styles) string {
+	if st.err != "" || !st.playing {
+		return ""
+	}
+	stage, _ := statusRows(st, sty)
+	if stage == "" {
+		return ""
+	}
+	return " " + stage
+}
+
+// renderStatus 渲染歌名行：左侧是落下的音符与曲名（暂停 / 加载中弱化），其后依次是歌单内位置、
+// 状态（等待网络 / 加载中）、待播数与一次性提示；右侧右对齐「已播 / 总长」时间，曲名侧过宽时
+// 截断给时间让位。仅错误提示会整行替换。
+func renderStatus(st statusView, width int, sty styles) string {
 	if st.err != "" {
 		return sty.Error.Render("✗ " + st.err)
 	}
 	if !st.playing {
 		return sty.Faint.Render("♪ 未在播放")
 	}
-	icon := sty.glyphs.Playing
-	if st.paused || st.loading {
-		icon = sty.glyphs.Paused
-	}
 	trackStyle := sty.Title
 	if st.paused || st.loading {
 		trackStyle = sty.Muted
 	}
-	status := sty.Accent2.Render(icon) + trackStyle.Render(st.track)
+	_, icon := statusRows(st, sty)
+	status := " " + icon + "  " + trackStyle.Render(st.track)
 	if st.pos > 0 {
 		status += sty.Faint.Render(fmt.Sprintf("  %d/%d", st.pos, st.total))
 	}
@@ -247,38 +263,62 @@ func renderStatus(st statusView, sty styles) string {
 		}
 		status += noteStyle.Render("  ·  " + st.note)
 	}
+	if st.duration > 0 && width > 0 {
+		right := sty.Faint.Render(formatTime(st.elapsed) + " / " + formatTime(st.duration))
+		// 给时间留出位置与两格间隔，曲名侧过宽时截断，再把时间推到右缘。
+		status = ansi.Truncate(status, width-ansi.StringWidth(right)-2, "…")
+		status += padLeft(right, width-ansi.StringWidth(status))
+	}
 	return status
 }
 
-// renderProgress 渲染播放进度条：像素块状填充 + 热端 + 微光空余部分，
-// 两端为时间标签；无播放或时长未知时整行留空（保持栅格稳定）。
+// statusRows 播放指示的两排内容：主题 notes 里的每个音符占固定一列，在舞台行（up）与歌名行（down）
+// 之间交替跳起，相邻音符错开相位、跳起的一组逐拍轮转，整体像波浪；每两拍换一次位置。
+// 暂停 / 加载中 / 等待网络时全部落在歌名行静止。主题未配置音符时静态显示 Playing 符号于歌名行，
+// 舞台行留空。指示区与屏幕边缘、曲名之间各留空格（由调用处补），不贴边。
+func statusRows(st statusView, sty styles) (up, down string) {
+	notes := []rune(sty.glyphs.Notes)
+	if len(notes) == 0 {
+		return "", sty.Accent2.Render(strings.TrimRight(sty.glyphs.Playing, " "))
+	}
+	if len(notes) == 1 || st.paused || st.loading {
+		return "", sty.Accent2.Render(string(notes))
+	}
+	n := len(notes)
+	var u, d strings.Builder
+	for i, r := range notes {
+		if (st.frame/2+i)%n < n/2 {
+			u.WriteRune(r)
+			d.WriteByte(' ')
+		} else {
+			u.WriteByte(' ')
+			d.WriteRune(r)
+		}
+	}
+	return sty.Accent2.Render(u.String()), sty.Accent2.Render(d.String())
+}
+
+// renderProgress 渲染进度线：整宽细线，已播部分主强调色、末端一格播放头副强调色，
+// 其余微光；无播放或时长未知时整行留空（保持栅格稳定）。
 func renderProgress(p progressView, width int, sty styles) string {
-	if !p.ok || p.dur <= 0 {
+	if !p.ok || p.dur <= 0 || width <= 0 {
 		return ""
 	}
 	pos := min(p.pos, p.dur)
-	left, right := formatTime(pos), formatTime(p.dur)
-	barW := width - 14
-	if barW < 8 {
-		return sty.Faint.Render(left + " / " + right)
-	}
-	filled := min(int(pos/p.dur*float64(barW)), barW)
+	filled := min(int(pos/p.dur*float64(width)), width)
 	var bar string
 	if filled > 0 {
-		fill := strings.Repeat(sty.glyphs.ProgressFill, filled)
-
 		head := sty.glyphs.ProgressHead
 		if head == "" {
 			head = sty.glyphs.ProgressFill
 		}
-		if ansi.StringWidth(head) == 1 && filled >= 1 {
+		if ansi.StringWidth(head) == 1 {
 			bar = sty.Accent.Render(strings.Repeat(sty.glyphs.ProgressFill, filled-1)) + sty.Accent2.Render(head)
 		} else {
-			bar = sty.Accent.Render(fill)
+			bar = sty.Accent.Render(strings.Repeat(sty.glyphs.ProgressFill, filled))
 		}
 	}
-	bar += sty.Faint.Render(strings.Repeat(sty.glyphs.ProgressEmpty, barW-filled))
-	return sty.Faint.Render(left) + " " + bar + " " + sty.Faint.Render(right)
+	return bar + sty.Faint.Render(strings.Repeat(sty.glyphs.ProgressEmpty, width-filled))
 }
 
 func formatTime(sec float64) string {

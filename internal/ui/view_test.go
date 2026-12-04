@@ -69,22 +69,61 @@ func TestRenderListColumns(t *testing.T) {
 	}
 }
 
-func TestRenderStatusPausedIcon(t *testing.T) {
+func TestRenderStatusIcon(t *testing.T) {
 	sty := testStyles()
-	playing := strip(renderStatus(statusView{playing: true, track: "歌 - 手"}, sty))
-	if !strings.Contains(playing, "▶ 歌 - 手") {
-		t.Errorf("播放中应使用播放符号: %q", playing)
+	playing := statusView{playing: true, track: "歌 - 手"}
+	paused := statusView{playing: true, paused: true, track: "歌 - 手"}
+	// 指示区宽度固定、与曲名隔两格：曲名起始列不随播放/暂停变动，也不贴屏幕边缘。
+	col := func(s string) int { return ansi.StringWidth(s[:strings.Index(s, "歌")]) }
+	line, pline := strip(renderStatus(playing, 80, sty)), strip(renderStatus(paused, 80, sty))
+	if i, j := col(line), col(pline); i != j || i != 7 {
+		t.Fatalf("曲名起始列应固定为 7: 播放 %d / 暂停 %d", i, j)
 	}
-	paused := strip(renderStatus(statusView{playing: true, paused: true, track: "歌 - 手"}, sty))
-	if !strings.Contains(paused, "⏸ 歌 - 手") {
-		t.Errorf("暂停应使用暂停符号: %q", paused)
+	// 暂停：音符全部落在歌名行、不再跳动，舞台行留空。
+	if renderStage(paused, sty) != "" || !strings.HasPrefix(pline, " ♪♫♪♫  歌") {
+		t.Errorf("暂停时音符应静止于歌名行: 舞台 %q / 歌名行 %q", renderStage(paused, sty), pline)
 	}
-	idle := strip(renderStatus(statusView{}, sty))
+	// 播放：一部分音符跳到舞台行，同一列上下两排互斥。
+	up, down := statusRows(playing, sty)
+	u, d := []rune(strip(up)), []rune(strip(down))
+	if strings.TrimSpace(up) == "" || len(u) != len(d) {
+		t.Fatalf("上下两排应等宽且舞台行有音符: %q / %q", up, down)
+	}
+	for i := range u {
+		if (u[i] != ' ') == (d[i] != ' ') {
+			t.Errorf("第 %d 列上下两排应互斥: %q / %q", i, up, down)
+		}
+	}
+	idle := strip(renderStatus(statusView{}, 80, sty))
 	if !strings.Contains(idle, "未在播放") {
 		t.Errorf("空闲状态不符: %q", idle)
 	}
-	if got := strip(renderStatus(statusView{err: "出错了"}, sty)); !strings.Contains(got, "出错了") {
+	if got := strip(renderStatus(statusView{err: "出错了"}, 80, sty)); !strings.Contains(got, "出错了") {
 		t.Errorf("错误应整行替换: %q", got)
+	}
+	// 右侧时间右对齐到窗口右缘；曲名过长时截断给时间让位。
+	out := strip(renderStatus(statusView{playing: true, track: "歌 - 手", elapsed: 95, duration: 220}, 40, sty))
+	if !strings.HasSuffix(out, "01:35 / 03:40") || ansi.StringWidth(out) != 40 {
+		t.Errorf("时间应右对齐: %q", out)
+	}
+	out = strip(renderStatus(statusView{playing: true, track: strings.Repeat("长", 60), elapsed: 95, duration: 220}, 40, sty))
+	if !strings.Contains(out, "…") || !strings.HasSuffix(out, "01:35 / 03:40") || ansi.StringWidth(out) != 40 {
+		t.Errorf("过长曲名应截断且时间仍右对齐: %q", out)
+	}
+}
+
+// 四个音符跳起的一组逐拍轮转（每两拍移动一列），每个音符跳起 1.2 秒、落下 1.2 秒。
+func TestDancingNotes(t *testing.T) {
+	var ups []string
+	for k := range 4 {
+		up, down := statusRows(statusView{playing: true, frame: 2 * k}, testStyles())
+		ups = append(ups, strip(up))
+		if u, d := []rune(strip(up)), []rune(strip(down)); len(u) != 4 || len(d) != 4 || strings.Count(strip(up)+strip(down), " ") != 4 {
+			t.Fatalf("上下两排应各 4 列且合起来恰好 4 个音符: %q / %q", up, down)
+		}
+	}
+	if want := "♪♫  |♪  ♫|  ♪♫| ♫♪ "; strings.Join(ups, "|") != want {
+		t.Fatalf("跳起的音符应逐拍轮转:\n got %q\nwant %q", ups, want)
 	}
 }
 
@@ -142,25 +181,13 @@ func TestRenderProgress(t *testing.T) {
 		t.Errorf("无播放时应留空: %q", got)
 	}
 	out := strip(renderProgress(progressView{pos: 30, dur: 100, ok: true}, 80, sty))
-	if !strings.Contains(out, "00:30") || !strings.Contains(out, "01:40") {
-		t.Errorf("时间标签缺失: %q", out)
-	}
-	filled := strings.Count(out, "█")
-	empty := strings.Count(out, "░")
-	if filled+empty != 66 {
-		t.Errorf("进度条总宽应为 66: fill=%d empty=%d", filled, empty)
+	fill, head, empty := strings.Count(out, "━"), strings.Count(out, "╸"), strings.Count(out, "─")
+	if fill+head+empty != 80 || head != 1 {
+		t.Errorf("进度线应整宽 80 且只有一个播放头: fill=%d head=%d empty=%d", fill, head, empty)
 	}
 	// 30% 进度，已播放部分约占三成。
-	if filled < 18 || filled > 22 {
-		t.Errorf("进度比例不符: filled=%d/66", filled)
-	}
-}
-
-func TestRenderProgressNarrow(t *testing.T) {
-	sty := testStyles()
-	out := strip(renderProgress(progressView{pos: 30, dur: 100, ok: true}, 20, sty))
-	if out != "00:30 / 01:40" {
-		t.Errorf("窄终端应退化为时间文本: %q", out)
+	if fill < 21 || fill > 25 {
+		t.Errorf("进度比例不符: fill=%d/80", fill)
 	}
 }
 
@@ -189,18 +216,18 @@ func TestRenderContentAnchorsBottom(t *testing.T) {
 		width: 80, height: 20, lyricLines: 3, gapAbove: 1, gapBelow: 1, playbackGapBelow: 1,
 		body:     bodyView{kind: bodyList, list: listView{items: []listItemView{{primary: "甲"}, {primary: "乙"}}, cursor: 0}},
 		progress: progressView{pos: 30, dur: 100, ok: true},
-		status:   statusView{playing: true, track: "歌 - 手"},
+		status:   statusView{playing: true, track: "歌 - 手", elapsed: 30, duration: 100},
 	}
 	lines := strings.Split(strip(renderContent(s, sty)), "\n")
 	if len(lines) != 20 {
 		t.Fatalf("总行数应恒等于窗口高度: %d", len(lines))
 	}
-	// 底部锚定：进度条与歌曲信息相邻，播放信息块之后留一行间距。
-	if !strings.Contains(lines[16], "00:30") {
-		t.Errorf("进度条位置不符: %q", lines[16])
+	// 底部锚定：歌名行在上（右侧带时间）、进度线在下，播放信息块之后留一行间距。
+	if !strings.Contains(lines[16], "歌 - 手") || !strings.HasSuffix(lines[16], "00:30 / 01:40") {
+		t.Errorf("歌名行应在进度线上方并带时间: %q", lines[16])
 	}
-	if !strings.Contains(lines[17], "▶ 歌 - 手") {
-		t.Errorf("歌曲信息应紧邻进度条: %q", lines[17])
+	if !strings.Contains(lines[17], "━") {
+		t.Errorf("进度线应紧邻歌名行下方: %q", lines[17])
 	}
 	if strings.TrimSpace(lines[18]) != "" {
 		t.Errorf("播放信息块下方应留一行空白: %q", lines[18])

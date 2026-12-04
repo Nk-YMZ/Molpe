@@ -130,15 +130,16 @@ type Model struct {
 
 	lyricLines       int // 歌词显示总行数（配置 lyric_lines）
 	lyricGapAbove    int // 歌词区与正文区之间的空行数（配置 lyric_gap_above）
-	lyricGapBelow    int // 歌词区与进度条之间的空行数（配置 lyric_gap_below）
+	lyricGapBelow    int // 歌词区与歌曲信息之间的空行数（配置 lyric_gap_below）
 	playbackGapBelow int // 播放信息块与操作帮助行之间的空行数（配置 playback_gap_below）
 	volumeStep       int // 音量调节步进百分比（配置 volume_step）
 	seekStep         int // 快退/快步进秒数（配置 seek_step）
 
-	lyricTicking    bool // 歌词滚动定时器是否在运行
-	lyricSeq        int  // 定时器序号，用于丢弃暂停/切歌后残留的过期定时器
-	progressTicking bool // 进度条定时器是否在运行
-	progressSeq     int  // 定时器序号，用于丢弃暂停/切歌后残留的过期定时器
+	lyricTicking bool // 歌词滚动定时器是否在运行
+	lyricSeq     int  // 定时器序号，用于丢弃暂停/切歌后残留的过期定时器
+	playTicking  bool // 播放节拍定时器（进度线 + 音符动画）是否在运行
+	playSeq      int  // 定时器序号，用于丢弃暂停/切歌后残留的过期定时器
+	beat         int  // 播放节拍序号，作为音符动画的帧
 
 	revealTarget  []rune // 逐字出现的目标文本（切歌后的“歌名 - 艺术家”）
 	revealN       int    // 已出现的字符数
@@ -258,12 +259,13 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		}
 		m.lyricTicking = false
 		return m.scheduleLyricTick()
-	case progressTickMsg:
-		if msg.seq != m.progressSeq {
+	case playTickMsg:
+		if msg.seq != m.playSeq {
 			return nil // 过期定时器（暂停/切歌后残留）
 		}
-		m.progressTicking = false
-		return m.scheduleProgressTick()
+		m.playTicking = false
+		m.beat++
+		return m.schedulePlayTick()
 	case noteExpiredMsg:
 		if msg.id == m.noteID {
 			m.note = ""
@@ -345,8 +347,8 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 		m.errNote, m.note, m.noteIsErr = "", "", false
 		// 切歌后重置歌词，残留滚动定时器由序号作废；新歌词由后端推送。
 		m.lyrics, m.lyricSongID, m.lyricCur = nil, 0, -1
-		m.lyricTicking, m.progressTicking, m.revealTicking = false, false, false
-		m.lyricSeq, m.progressSeq, m.revealSeq = m.lyricSeq+1, m.progressSeq+1, m.revealSeq+1
+		m.lyricTicking, m.playTicking, m.revealTicking = false, false, false
+		m.lyricSeq, m.playSeq, m.revealSeq = m.lyricSeq+1, m.playSeq+1, m.revealSeq+1
 		if st.Playing != nil {
 			m.revealTarget = []rune(st.Playing.Song.Name + " - " + st.Playing.Song.Artists)
 			// 待播/歌曲间隔中直接完整显示；开播时（含间隔到期）再逐字出现。
@@ -366,7 +368,7 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 		cmds = append(cmds, m.scheduleRevealTick())
 	}
 	if trackChanged || prev.Paused != st.Paused || prev.Loading != st.Loading {
-		cmds = append(cmds, m.scheduleProgressTick())
+		cmds = append(cmds, m.schedulePlayTick())
 	}
 	cmds = append(cmds, m.resetLyricTick(), m.current().stateApplied(m, prev, st))
 
@@ -483,7 +485,7 @@ func (m *Model) setNote(s string, isErr bool) tea.Cmd {
 	return tea.Tick(noteTTL, func(time.Time) tea.Msg { return noteExpiredMsg{id} })
 }
 
-// bodyHeight 正文区高度：底部进度条/状态栏/帮助行与各间距锚定在屏幕底部；
+// bodyHeight 正文区高度：底部播放信息块（音符舞台 + 歌名行 + 进度线）/帮助行与各间距锚定在屏幕底部；
 // 封面内嵌的页面歌词画在正文内，外层歌词区与其上间距不占位。
 func (m Model) bodyHeight(embedsCover bool) int {
 	h := m.height - chromeFixed - m.lyricGapBelow - m.playbackGapBelow
@@ -579,6 +581,9 @@ func (m Model) statusState() statusView {
 	}
 	st.playing = true
 	st.paused = m.st.Paused
+	st.frame = m.beat
+	st.elapsed = m.playPos()
+	st.duration = m.st.Playing.Song.Duration.Seconds()
 	track := m.st.Playing.Song.Name + " - " + m.st.Playing.Song.Artists
 	// 逐字出现中：只展示已出现的部分，末尾加光标块。
 	if len(m.revealTarget) > 0 && m.revealN < len(m.revealTarget) {

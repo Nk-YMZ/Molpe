@@ -35,9 +35,9 @@ type Config struct {
 	LyricLines int `json:"lyric_lines,omitempty"`
 	// LyricGapAbove 歌词区与上方正文区之间的空行数；null、<0 或 >10 时使用默认值 1。
 	LyricGapAbove *int `json:"lyric_gap_above,omitempty"`
-	// LyricGapBelow 歌词区与下方进度条之间的空行数；null、<0 或 >10 时使用默认值 1。
+	// LyricGapBelow 歌词区与下方歌曲信息之间的空行数；null、<0 或 >10 时使用默认值 1。
 	LyricGapBelow *int `json:"lyric_gap_below,omitempty"`
-	// PlaybackGapBelow 播放信息块（进度条 + 当前歌曲信息）与操作帮助行之间的空行数；null、<0 或 >10 时使用默认值 1。
+	// PlaybackGapBelow 播放信息块（音符舞台 + 歌曲信息 + 进度线）与操作帮助行之间的空行数；null、<0 或 >10 时使用默认值 1。
 	PlaybackGapBelow *int `json:"playback_gap_below,omitempty"`
 	// RandomNoRepeat 随机播放的回避窗口大小：不与最近多少首已播放歌曲重复；
 	// 范围 0-100，0 表示完全随机，越界时使用默认值 1；修改后重新启动程序生效。
@@ -131,7 +131,7 @@ func (c Config) EffectiveLyricGapAbove() int {
 	return effectiveGap(c.LyricGapAbove)
 }
 
-// EffectiveLyricGapBelow 返回歌词区与下方进度条之间的生效空行数。
+// EffectiveLyricGapBelow 返回歌词区与下方歌曲信息之间的生效空行数。
 func (c Config) EffectiveLyricGapBelow() int {
 	return effectiveGap(c.LyricGapBelow)
 }
@@ -236,8 +236,8 @@ func newConfigFileData(cfg Config) configFileData {
 			LyricTranslation: "歌词是否显示翻译；可选值：true、false",
 			LyricLines:       "歌词区域显示的总行数；整数，范围：1-15",
 			LyricGapAbove:    "歌词区域与上方正文区域之间的空行数；整数，范围：0-10",
-			LyricGapBelow:    "歌词区域与下方进度条之间的空行数；整数，范围：0-10",
-			PlaybackGapBelow: "播放信息块（进度条和当前歌曲信息）与操作帮助行之间的空行数；整数，范围：0-10",
+			LyricGapBelow:    "歌词区域与下方歌曲信息之间的空行数；整数，范围：0-10",
+			PlaybackGapBelow: "播放信息块（音符舞台、歌曲信息和进度线）与操作帮助行之间的空行数；整数，范围：0-10",
 			RandomNoRepeat:   "随机播放回避窗口：不与最近多少首已播放歌曲重复；整数，范围：0-100，0 表示完全随机；只统计当前歌单内的历史并按歌曲去重，超过歌单长度时自动收敛；修改后重启生效",
 			SongGap:          "相邻两首歌之间的静默间隔秒数；整数，范围：0-600，0 表示连播；间隔中按播放/切歌键立即开播；修改后重启生效",
 			Theme:            "主题名称；内置值：default、ember；其他字符串对应扩展目录 themes/<名称>.json",

@@ -1,4 +1,5 @@
-// 与后端的连接（事件监听、断线自动重连），播放位置按快照锚点本地外推，以及进度条 1Hz 刷新与曲名逐字出现的定时器。
+// 与后端的连接（事件监听、断线自动重连），播放位置按快照锚点本地外推，以及播放节拍（进度线刷新与
+// 音符动画共用）和曲名逐字出现的定时器。
 
 package ui
 
@@ -70,23 +71,23 @@ func (m Model) playPos() float64 {
 	return m.st.Pos + time.Since(m.stAt).Seconds()
 }
 
-// progressInterval 进度条刷新间隔。仅在播放中运行，暂停时完全停止。
-const progressInterval = time.Second
+// playInterval 播放节拍间隔：每拍重绘一次进度线（位置在渲染时按锚点外推计算），音符每两拍换一次位置。
+// 仅在播放中运行，暂停时完全停止。
+const playInterval = 200 * time.Millisecond
 
-// progressTickMsg 进度条刷新定时器消息；seq 与 Model.progressSeq 不一致时
+// playTickMsg 播放节拍定时器消息；seq 与 Model.playSeq 不一致时
 // 说明是暂停/切歌后残留的过期定时器，直接丢弃。
-type progressTickMsg struct{ seq int }
+type playTickMsg struct{ seq int }
 
-// scheduleProgressTick 安排进度条刷新：播放中每秒唤醒一次重绘（位置在
-// 渲染时按锚点外推计算）；暂停、无播放、加载中、已在运行时不启动。
-func (m *Model) scheduleProgressTick() tea.Cmd {
-	if m.progressTicking || m.st.Paused || m.st.Loading || m.st.Playing == nil {
+// schedulePlayTick 安排下一拍：播放中持续唤醒；暂停、无播放、加载中、已在运行时不启动。
+func (m *Model) schedulePlayTick() tea.Cmd {
+	if m.playTicking || m.st.Paused || m.st.Loading || m.st.Playing == nil {
 		return nil
 	}
-	m.progressTicking = true
-	m.progressSeq++
-	seq := m.progressSeq
-	return tea.Tick(progressInterval, func(time.Time) tea.Msg { return progressTickMsg{seq} })
+	m.playTicking = true
+	m.playSeq++
+	seq := m.playSeq
+	return tea.Tick(playInterval, func(time.Time) tea.Msg { return playTickMsg{seq} })
 }
 
 // revealInterval 曲名逐字出现的字符间隔；整段动画约半秒内完成并彻底停止。

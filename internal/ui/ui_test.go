@@ -70,3 +70,19 @@ func TestRestoreEntersPlaylist(t *testing.T) {
 		t.Fatal("进栈的页面应按当前窗口尺寸排好列表高度")
 	}
 }
+
+// 播放节拍（进度线 + 音符动画）只在播放中安排：暂停、加载中、无播放都不启动，暂停后链式节拍自然终止。
+func TestPlayTickOnlyWhenPlaying(t *testing.T) {
+	m := &Model{st: ipc.State{Playing: &ipc.Playing{}}}
+	if m.schedulePlayTick() == nil {
+		t.Fatal("播放中应安排节拍")
+	}
+	m.playTicking, m.st.Paused = false, true
+	if m.schedulePlayTick() != nil {
+		t.Fatal("暂停时不应安排节拍")
+	}
+	m.st.Paused, m.st.Loading = false, true
+	if m.schedulePlayTick() != nil {
+		t.Fatal("加载中不应安排节拍")
+	}
+}

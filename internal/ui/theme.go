@@ -88,14 +88,14 @@ func (c *Colors) fillDefaults() {
 // 不影响布局、尺寸与交互行为。
 type Glyphs struct {
 	Cursor          string `json:"cursor"`            // 列表光标前缀
-	Playing         string `json:"playing"`           // 播放中
-	Paused          string `json:"paused"`            // 已暂停
+	Playing         string `json:"playing"`           // 列表中当前播放曲目的标记；主题未配置音符时也作状态栏的静态播放指示
+	Notes           string `json:"notes"`             // 状态栏的播放指示：一小撮音符，一个字符一列，播放中在歌名上方上下跳动；留空则静态显示 Playing
 	PlaylistCreated string `json:"playlist_created"`  // 创建的歌单标记
 	PlaylistStarred string `json:"playlist_starred"`  // 收藏的歌单标记
 	PopupHeaderRule string `json:"popup_header_rule"` // 弹窗分区标题两侧的装饰线
-	ProgressFill    string `json:"progress_fill"`     // 进度条已播放部分
-	ProgressHead    string `json:"progress_head"`     // 进度条头部（可为空，空时用填充符加副强调色）
-	ProgressEmpty   string `json:"progress_empty"`    // 进度条未播放部分
+	ProgressFill    string `json:"progress_fill"`     // 进度线已播放部分
+	ProgressHead    string `json:"progress_head"`     // 进度线播放头（可为空，空时用填充符加副强调色）
+	ProgressEmpty   string `json:"progress_empty"`    // 进度线未播放部分
 	Rule            string `json:"rule"`              // 整宽分隔线（头部下方）
 	HeaderMark      string `json:"header_mark"`       // 头部品牌标记
 }
@@ -133,13 +133,13 @@ func fallbackTheme() Theme {
 		Glyphs: Glyphs{
 			Cursor:          "▌ ",
 			Playing:         "▶ ",
-			Paused:          "⏸ ",
+			Notes:           "♪♫♪♫",
 			PlaylistCreated: "✎",
 			PlaylistStarred: "♥",
 			PopupHeaderRule: "─",
-			ProgressFill:    "█",
-			ProgressHead:    "",
-			ProgressEmpty:   "░",
+			ProgressFill:    "━",
+			ProgressHead:    "╸",
+			ProgressEmpty:   "─",
 			Rule:            "─",
 			HeaderMark:      "▞",
 		},
