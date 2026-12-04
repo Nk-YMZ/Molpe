@@ -42,7 +42,7 @@ func (s *Server) handleMessage(msg ipc.Message) {
 			// 点歌是明确的播放意图，解除暂停状态与歌曲间隔。
 			s.cancelGap()
 			s.cancelRetry()
-			s.queue.SetPlaylist(c.Playlist)
+			s.queue.SetPlaylist(c.Playlist, c.Songs)
 			s.queue.Play(c.Song)
 			s.paused = false
 			s.saveQueue()

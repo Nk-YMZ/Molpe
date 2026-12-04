@@ -118,10 +118,13 @@ type SongsMsg struct {
 	Err        string         `json:"err,omitempty"`
 }
 
-// PlaySongCmd 点歌：Playlist 为该曲所在的完整歌单（服务端据以重置队列歌单）。
+// PlaySongCmd 点歌：Playlist 为该曲所在歌单的身份，Songs 为其完整曲目。服务端据以
+// 重置队列歌单并记住歌单身份——它随队列快照持久化，重启后前端据此直接回到该歌单
+// （同一首歌可能在多个歌单里，不能靠歌曲反查）。
 type PlaySongCmd struct {
-	Playlist []netease.Song `json:"playlist"`
-	Song     netease.Song   `json:"song"`
+	Playlist netease.Playlist `json:"playlist"`
+	Songs    []netease.Song   `json:"songs"`
+	Song     netease.Song     `json:"song"`
 }
 
 // PlayNextCmd 将歌曲加入下一首播放队列。

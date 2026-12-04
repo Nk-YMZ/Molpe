@@ -6,21 +6,23 @@ import (
 
 // State 是队列的可持久化快照，用于程序退出后下次启动恢复。
 type State struct {
-	Mode    Mode           `json:"mode"`
-	Songs   []netease.Song `json:"songs,omitempty"`
-	History []netease.Song `json:"history,omitempty"`
-	Hpos    int            `json:"hpos"`
-	NextUp  []netease.Song `json:"next_up,omitempty"`
+	Mode     Mode             `json:"mode"`
+	Playlist netease.Playlist `json:"playlist"` // 歌单身份；ID 为 0 表示无
+	Songs    []netease.Song   `json:"songs,omitempty"`
+	History  []netease.Song   `json:"history,omitempty"`
+	Hpos     int              `json:"hpos"`
+	NextUp   []netease.Song   `json:"next_up,omitempty"`
 }
 
 // Snapshot 导出当前队列状态的快照。
 func (q *Queue) Snapshot() State {
 	return State{
-		Mode:    q.mode,
-		Songs:   q.Songs(),
-		History: append([]netease.Song(nil), q.history...),
-		Hpos:    q.hpos,
-		NextUp:  q.NextUp(),
+		Mode:     q.mode,
+		Playlist: q.playlist,
+		Songs:    q.Songs(),
+		History:  append([]netease.Song(nil), q.history...),
+		Hpos:     q.hpos,
+		NextUp:   q.NextUp(),
 	}
 }
 
@@ -30,7 +32,7 @@ func (q *Queue) Restore(s State) {
 	if q.mode < ModeSequential || q.mode > ModeRandom {
 		q.mode = ModeLoop
 	}
-	q.SetPlaylist(s.Songs)
+	q.SetPlaylist(s.Playlist, s.Songs)
 	q.nextUp = append([]netease.Song(nil), s.NextUp...)
 	q.history = append([]netease.Song(nil), s.History...)
 	if over := len(q.history) - q.historyLimit(); over > 0 {

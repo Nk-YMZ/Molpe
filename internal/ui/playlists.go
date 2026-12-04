@@ -56,6 +56,7 @@ func (s *playlistsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 			return tea.Tick(fetchRetryInterval, func(time.Time) tea.Msg { return playlistsRetryMsg{} })
 		}
 		s.list.SetItems(msg.playlists)
+		s.follow(m)
 	case playlistsRetryMsg:
 		// 已成功、正在拉取或已有新失败（新定时器已安排）时不重复发起。
 		if s.err == nil || s.loading {
@@ -89,6 +90,14 @@ func (s *playlistsScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 }
 
 func (s *playlistsScreen) stateApplied(*Model, ipc.State, ipc.State) tea.Cmd { return nil }
+
+// follow 把光标移到当前队列歌单上：直接进入二级菜单（冷启动恢复）后按 b 返回时，
+// 落在刚才那个歌单。
+func (s *playlistsScreen) follow(m *Model) {
+	if id := m.st.Queue.Playlist.ID; id != 0 {
+		s.list.Select(func(p netease.Playlist) bool { return p.ID == id })
+	}
+}
 
 func (s *playlistsScreen) body(m *Model) bodyView {
 	switch {

@@ -101,9 +101,9 @@ func TestRandomNoRepeatIgnoresOtherPlaylists(t *testing.T) {
 	q := New(songs(1, 2, 3), ModeRandom, Options{RandomNoRepeat: 2})
 	q.Play(netease.Song{ID: 1})
 	// 其他歌单的历史歌曲不占窗口：历史 [1, 7, 2]，窗口内只有 2、1。
-	q.SetPlaylist(songs(7, 8, 9))
+	q.SetPlaylist(netease.Playlist{}, songs(7, 8, 9))
 	q.Play(netease.Song{ID: 7})
-	q.SetPlaylist(songs(1, 2, 3))
+	q.SetPlaylist(netease.Playlist{}, songs(1, 2, 3))
 	q.Play(netease.Song{ID: 2})
 	if s := mustNext(t, q); s.ID != 3 {
 		t.Fatalf("窗口应只含当前歌单歌曲 2、1，Next = %d，预期 3", s.ID)
@@ -229,7 +229,7 @@ func TestNextUpPreservedOnSwitch(t *testing.T) {
 	q := New(songs(1, 2), ModeSequential, Options{})
 	q.Play(netease.Song{ID: 1})
 	q.PlayNext(netease.Song{ID: 100})
-	q.SetPlaylist(songs(7, 8, 9))
+	q.SetPlaylist(netease.Playlist{}, songs(7, 8, 9))
 	q.Play(netease.Song{ID: 7})
 	if s := mustNext(t, q); s.ID != 100 {
 		t.Fatalf("切换歌单后 nextUp 应保留，得到 %d", s.ID)
@@ -257,7 +257,7 @@ func TestHistoryKeptAcrossPlaylistSwitch(t *testing.T) {
 	q := New(songs(1, 2), ModeSequential, Options{})
 	q.Play(netease.Song{ID: 1})
 	mustNext(t, q) // 2
-	q.SetPlaylist(songs(7, 8))
+	q.SetPlaylist(netease.Playlist{}, songs(7, 8))
 	q.Play(netease.Song{ID: 7})
 	if s, ok := q.Prev(); !ok || s.ID != 2 {
 		t.Fatalf("历史应跨歌单保留，Prev() = %v，预期 2", s.ID)
@@ -448,5 +448,20 @@ func TestPosition(t *testing.T) {
 	q.Play(netease.Song{ID: 9})
 	if _, _, ok := q.Position(); ok {
 		t.Fatal("当前曲不在歌单中时 Position 应为 false")
+	}
+}
+
+// TestPlaylistIdentityPersisted 歌单身份随快照存取：重启后前端据此直接回到该歌单。
+func TestPlaylistIdentityPersisted(t *testing.T) {
+	q := New(nil, ModeLoop, Options{})
+	q.SetPlaylist(netease.Playlist{ID: 7, Name: "歌单", TrackCount: 1}, songs(1))
+	q.Play(netease.Song{ID: 1})
+	restored := New(nil, ModeLoop, Options{})
+	restored.Restore(q.Snapshot())
+	if p := restored.Playlist(); p.ID != 7 || p.Name != "歌单" {
+		t.Fatalf("歌单身份应随快照恢复: %+v", p)
+	}
+	if _, ok := restored.Current(); !ok {
+		t.Fatal("当前曲应随快照恢复")
 	}
 }

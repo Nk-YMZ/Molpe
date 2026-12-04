@@ -43,7 +43,8 @@ type Queue struct {
 	mode Mode
 	opts Options
 
-	songs []netease.Song // 当前歌单
+	playlist netease.Playlist // 当前歌单的身份（ID、名称、曲目数）；临时列表为零值
+	songs    []netease.Song   // 当前歌单的完整曲目
 
 	history []netease.Song // 实际播放过的歌曲，按时间顺序
 	hpos    int            // 当前曲在 history 中的下标，-1 表示尚未播放
@@ -53,10 +54,10 @@ type Queue struct {
 	nextUp []netease.Song // “下一首播放”队列，先进先出
 }
 
-// New 创建播放队列。songs 为初始歌单（可为空）。
+// New 创建播放队列。songs 为初始歌单（可为空，无歌单身份）。
 func New(songs []netease.Song, mode Mode, opts Options) *Queue {
 	q := &Queue{mode: mode, opts: opts, hpos: -1, anchor: -1}
-	q.SetPlaylist(songs)
+	q.SetPlaylist(netease.Playlist{}, songs)
 	return q
 }
 
@@ -70,10 +71,17 @@ func (q *Queue) SetMode(mode Mode) {
 	q.mode = mode
 }
 
-// SetPlaylist 更换歌单（手动切换歌单/歌曲来源时调用）。
-// 历史队列与“下一首播放”队列均保留。
-func (q *Queue) SetPlaylist(songs []netease.Song) {
+// SetPlaylist 更换歌单（手动切换歌单/歌曲来源时调用）：p 为歌单身份，随快照持久化，
+// 重启后前端据此直接回到该歌单（同一首歌可能在多个歌单里，不能靠歌曲反查）；
+// 没有身份的临时列表传零值。历史队列与“下一首播放”队列均保留。
+func (q *Queue) SetPlaylist(p netease.Playlist, songs []netease.Song) {
+	q.playlist = p
 	q.songs = append([]netease.Song(nil), songs...)
+}
+
+// Playlist 返回当前歌单的身份；没有身份时 ID 为 0。
+func (q *Queue) Playlist() netease.Playlist {
+	return q.playlist
 }
 
 // Songs 返回当前歌单的副本。

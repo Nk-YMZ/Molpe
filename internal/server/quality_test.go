@@ -70,7 +70,7 @@ func TestQualityReload(t *testing.T) {
 		}
 		s.client, s.results = client, make(chan any, 8)
 		song := netease.Song{ID: 1, Name: "测试曲", Duration: 100 * time.Second}
-		s.queue.SetPlaylist([]netease.Song{song})
+		s.queue.SetPlaylist(netease.Playlist{}, []netease.Song{song})
 		s.queue.Play(song)
 		before := s.queue.Snapshot()
 		s.playing = &ipc.Playing{Song: song, Level: "lossless"}

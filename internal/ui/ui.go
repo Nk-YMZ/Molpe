@@ -114,9 +114,11 @@ func (m *Model) current() screen {
 	return m.stack[len(m.stack)-1]
 }
 
-// push 进入下一级页面。
+// push 进入下一级页面。新页面立刻得知当前窗口尺寸（与真实 resize 走同一条路），
+// 不必等下一次窗口变化才排好列表高度。
 func (m *Model) push(s screen) {
 	m.stack = append(m.stack, s)
+	s.update(m, tea.WindowSizeMsg{Width: m.width, Height: m.height})
 }
 
 // pop 返回上一级页面。
@@ -126,7 +128,19 @@ func (m *Model) pop() {
 
 // show 把页面设为唯一的根页面（入口页面流转用）。
 func (m *Model) show(s screen) {
-	m.stack = []screen{s}
+	m.stack = nil
+	m.push(s)
+}
+
+// broadcast 把消息交给栈里的每一页（自底向上），汇集各自的 Cmd。页面只处理属于自己的
+// 消息类型，互不干扰；必须遍历整条栈而不能只给栈顶——下层页面的拉取结果与重试定时器
+// 可能在用户已经进入下一级之后才到。
+func (m *Model) broadcast(msg tea.Msg) tea.Cmd {
+	var cmds []tea.Cmd
+	for _, s := range m.stack {
+		cmds = append(cmds, s.update(m, msg))
+	}
+	return tea.Batch(cmds...)
 }
 
 // atEntry 报告当前是否处于入口页面（检查登录态/登录页）：此时没有可控制的播放。
@@ -268,7 +282,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		if m.quality.open {
 			m.quality.list.SetHeight(qualityPickerHeight(m.height))
 		}
-		return m.current().update(m, msg)
+		return m.broadcast(msg)
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case serverEventMsg:
@@ -325,8 +339,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.revealN++
 		return m.scheduleRevealTick()
 	}
-	// 其余消息要么属于当前页面（拉取结果、定时器），要么属于图片协商，各看各的。
-	return tea.Batch(m.current().update(m, msg), m.handleGraphics(msg))
+	// 其余消息要么属于栈里的某个页面（拉取结果、定时器），要么属于图片协商，各看各的。
+	return tea.Batch(m.broadcast(msg), m.handleGraphics(msg))
 }
 
 // handleServerEvent 处理后端推送的事件，并重新挂起事件监听。
@@ -370,6 +384,12 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 		case st.Account != nil && m.atEntry():
 			m.show(&playlistsScreen{})
 			cmds = append(cmds, m.current().reload(m))
+			// 有待播曲目时直接进它所在的歌单（歌单身份随队列快照恢复，不靠歌曲反查）。
+			if st.Playing != nil && st.Queue.Playlist.ID != 0 {
+				next, cmd := newSongsScreen(m, st.Queue.Playlist)
+				m.push(next)
+				cmds = append(cmds, cmd)
+			}
 		case st.Account == nil && !m.onLogin():
 			m.show(&loginScreen{})
 		}

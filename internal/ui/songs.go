@@ -36,10 +36,9 @@ type songsFetchedMsg struct {
 // songsRetryMsg 歌曲拉取失败后的自动重试定时器到期；playlistID 同上。
 type songsRetryMsg struct{ playlistID int64 }
 
-// newSongsScreen 进入某歌单并开始拉取歌曲。
+// newSongsScreen 进入某歌单并开始拉取歌曲；列表高度在 push 进栈时按当前窗口排好。
 func newSongsScreen(m *Model, p netease.Playlist) (*songsScreen, tea.Cmd) {
 	s := &songsScreen{playlist: p, loading: true}
-	s.resize(m)
 	return s, s.load(m)
 }
 
@@ -99,7 +98,7 @@ func (s *songsScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 		}
 		if key.Matches(msg, m.keys.PlayNext) {
 			_ = m.srv.Send(ipc.TPlayNext, ipc.PlayNextCmd{Song: song})
-		} else if err := m.srv.Send(ipc.TPlaySong, ipc.PlaySongCmd{Playlist: s.list.Items(), Song: song}); err != nil {
+		} else if err := m.srv.Send(ipc.TPlaySong, ipc.PlaySongCmd{Playlist: s.playlist, Songs: s.list.Items(), Song: song}); err != nil {
 			return m.setNote("播放失败："+err.Error(), true)
 		}
 	}
@@ -131,7 +130,7 @@ func (s *songsScreen) body(m *Model) bodyView {
 	}
 	return bodyView{kind: bodySongs, songs: songsView{
 		title:      s.playlist.Name,
-		titleNote:  fmt.Sprintf("%d 首", s.playlist.TrackCount),
+		titleNote:  fmt.Sprintf("%d 首", s.list.Len()), // 以实际拉回的列表为准，与下方行数一致
 		list:       songList(s.list, m.st.Playing, m.theme.Glyphs),
 		nowPlaying: m.nowPlaying(),
 	}}

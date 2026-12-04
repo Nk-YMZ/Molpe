@@ -77,7 +77,7 @@ Linux 终端里的网易云音乐 TUI 播放器；macOS 的适配独立进行（
 | `$XDG_CONFIG_HOME/molpe/config.json` | 用户配置。首次运行生成带 `_说明` 的模板，全部配置项、默认值与范围以该文件和 `internal/config` 为准 | 后端 |
 | `$XDG_CONFIG_HOME/molpe/themes/*.json` | 追加的自定义主题（内置主题编译在二进制里） | 用户手写 |
 | `$XDG_DATA_HOME/molpe/session.json` | 登录凭据与设备身份（0600） | 后端 |
-| `$XDG_DATA_HOME/molpe/queue.json` | 队列快照，每次变动即写；重启后恢复为待播 | 后端 |
+| `$XDG_DATA_HOME/molpe/queue.json` | 队列快照（含歌单身份），每次变动即写；重启后恢复为待播，前端据此直接回到所在歌单 | 后端 |
 | `$XDG_RUNTIME_DIR/molpe/` | IPC socket 与锁文件 | 后端 |
 
 可配置项：音质、音量与调节步进、快进步长、歌词行数/翻译/间距、随机回避窗口、歌曲间隔、启动自动播放、主题。

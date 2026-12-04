@@ -348,6 +348,7 @@ func TestPlayerListCommands(t *testing.T) {
 	s := &songsScreen{}
 	m := Model{srv: client, stack: []screen{s}, keys: defaultKeyMap(), width: 100, height: 35, lyricLines: 5}
 	m.st.Playing = &ipc.Playing{Song: songs[0]}
+	s.playlist = netease.Playlist{ID: 1, Name: "歌单"}
 	s.list.SetItems(songs)
 	s.list.Move(1)
 	for _, code := range []rune{tea.KeyEnter, 'n'} {
@@ -356,7 +357,7 @@ func TestPlayerListCommands(t *testing.T) {
 		case msg := <-commands:
 			if code == tea.KeyEnter {
 				var cmd ipc.PlaySongCmd
-				if msg.Type != ipc.TPlaySong || msg.DecodeData(&cmd) != nil || cmd.Song.ID != 2 || len(cmd.Playlist) != 2 {
+				if msg.Type != ipc.TPlaySong || msg.DecodeData(&cmd) != nil || cmd.Song.ID != 2 || len(cmd.Songs) != 2 || cmd.Playlist.ID != 1 {
 					t.Fatalf("回车应从完整当前歌单播放选中曲: %+v", msg)
 				}
 			} else {
