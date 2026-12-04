@@ -77,7 +77,8 @@ type viewState struct {
 
 	headerRight string // 头部右侧的次要信息（模式 · 音质 · 音量）
 
-	body bodyView
+	body        bodyView
+	embedsCover bool // 当前页面在正文内画封面与歌词：外层歌词区收起，正文占满
 
 	lyrics           []string // 歌词原文（未截断）
 	lyricCur         int      // 当前歌词行下标，-1 表示尚未到第一句
@@ -113,7 +114,7 @@ func renderRoot(s viewState, sty styles) string {
 func renderContent(s viewState, sty styles) string {
 
 	lyricHeight, gapAbove := s.lyricLines, s.gapAbove
-	if s.body.kind == bodySongs {
+	if s.embedsCover {
 		lyricHeight, gapAbove = 0, 0
 	}
 	bodyH := max(1, s.height-chromeFixed-lyricHeight-gapAbove-s.gapBelow-s.playbackGapBelow)
@@ -126,7 +127,7 @@ func renderContent(s viewState, sty styles) string {
 	for range gapAbove {
 		blocks = append(blocks, "")
 	}
-	if s.body.kind != bodySongs {
+	if !s.embedsCover {
 		blocks = append(blocks, renderLyrics(s.lyrics, s.lyricCur, s.lyricLines, s.width, sty))
 	}
 	for range s.gapBelow {

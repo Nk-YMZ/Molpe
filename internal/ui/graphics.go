@@ -1,3 +1,5 @@
+// Kitty 终端图片的协商与传输：能力查询、按占位符布局编码、等待确认与失败回退。
+
 package ui
 
 import (
@@ -104,12 +106,12 @@ func (m *Model) quitGraphics() tea.Cmd {
 // syncGraphics 在每次状态转移后运行。传输与解码都在命令中执行，普通重绘不重复传图。
 func (m *Model) syncGraphics() tea.Cmd {
 	g := &m.graphics
-	layout := songsLayout(m.width, m.songsBodyHeight(), m.lyricLines)
+	layout := songsLayout(m.width, m.bodyHeight(true), m.lyricLines)
 	if !g.supported() {
 		return g.clear()
 	}
 	// 虚拟图片随占位符隐藏，弹窗和浏览页期间保留已确认的图片以供恢复。
-	if m.page != pageSongs || m.popup.open || m.picker.open || m.quality.open {
+	if !m.current().embedsCover() || m.popup.open || m.picker.open || m.quality.open {
 		return nil
 	}
 	if m.cover.image == nil || layout.coverWidth == 0 {

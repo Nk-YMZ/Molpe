@@ -201,7 +201,7 @@ func TestSongsLayout(t *testing.T) {
 			m.st.Paused = true
 			m.songs.playlist = netease.Playlist{Name: "测试歌单", TrackCount: 2}
 			m.songs.list.SetItems([]netease.Song{m.st.Playing.Song, {ID: 2, Name: "列表第二首", Artists: "列表歌手"}})
-			m.songs.list.SetHeight(songsLayout(m.width, m.songsBodyHeight(), m.lyricLines).listHeight)
+			m.songs.list.SetHeight(songsLayout(m.width, m.bodyHeight(true), m.lyricLines).listHeight)
 			m.cover.image = coverFixture()
 			m.refreshCoverArt()
 			m.lyrics = []netease.LyricLine{{Text: "上一句歌词"}, {Text: "当前歌词"}, {Text: "下一句歌词"}}
@@ -216,7 +216,7 @@ func TestSongsLayout(t *testing.T) {
 					t.Fatalf("%v 行溢出: %q", size, line)
 				}
 			}
-			if size[0] >= 58 && m.songsBodyHeight() >= 16 {
+			if size[0] >= 58 && m.bodyHeight(true) >= 16 {
 				if !strings.Contains(screen, "测试歌单") {
 					t.Fatalf("%v 右栏应显示歌单名", size)
 				}
@@ -249,7 +249,7 @@ func TestSongsListState(t *testing.T) {
 	m.st.Playing = &ipc.Playing{Song: songs[1]}
 	m.st.Paused = true
 	m.songs.list.SetItems(songs)
-	m.followCurrent()
+	m.songs.follow(&m)
 	if m.songs.list.cursor != 1 {
 		t.Fatal("加载完成后光标应定位到当前曲")
 	}

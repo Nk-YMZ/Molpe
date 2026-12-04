@@ -1,3 +1,5 @@
+// 封面的下载、解码、缓存与色块字符画缓存，以及在播曲目在左栏的呈现（nowPlaying）。
+
 package ui
 
 import (
@@ -18,6 +20,7 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/colorprofile"
 )
 
 const maxCoverBytes = 8 << 20
@@ -179,7 +182,7 @@ func (m *Model) syncCover() tea.Cmd {
 		m.cover.loading, m.cover.failed = false, false
 		m.cover.errorText = ""
 	}
-	if m.page != pageSongs {
+	if !m.current().embedsCover() {
 		return nil
 	}
 	m.refreshCoverArt()
@@ -200,7 +203,7 @@ func (m *Model) syncCover() tea.Cmd {
 }
 
 func (m *Model) refreshCoverArt() {
-	layout := songsLayout(m.width, m.songsBodyHeight(), m.lyricLines)
+	layout := songsLayout(m.width, m.bodyHeight(true), m.lyricLines)
 	if layout.coverWidth == 0 || m.cover.image == nil {
 		m.cover.art = ""
 		return
@@ -211,4 +214,33 @@ func (m *Model) refreshCoverArt() {
 	m.cover.width, m.cover.height = layout.coverWidth, layout.coverHeight
 	m.cover.background = m.theme.Colors.Background
 	m.cover.art = renderCoverImage(m.cover.image, layout.coverWidth, layout.coverHeight, m.theme.BackgroundColor())
+}
+
+// nowPlaying 汇总在播曲目在左栏的呈现：曲目信息，以及封面此刻的状态——色块字符画、
+// 终端图片占位符（图片已确认）、或不可用时的说明文字。没有在播曲目时只给一句提示。
+// 供内嵌封面的页面（二级菜单）产出快照时调用。
+func (m *Model) nowPlaying() nowPlayingView {
+	np := nowPlayingView{coverStatus: "未在播放"}
+	p := m.st.Playing
+	if p == nil {
+		return np
+	}
+	np.title, np.artist, np.album = p.Song.Name, p.Song.Artists, p.Song.Album
+	np.coverStatus = "暂无专辑封面"
+	if m.cover.loading {
+		np.coverStatus = "正在加载封面…"
+	} else if m.cover.failed {
+		np.coverStatus = "封面加载失败\n" + m.cover.errorText + "\n按 r 重试"
+	}
+	np.art = m.cover.art
+	if m.graphics.ready {
+		np.art = renderGraphicsPlaceholder(m.graphics.id, m.graphics.width, m.graphics.height)
+	} else if m.graphics.allowed && !m.graphics.failed && m.graphics.profile == colorprofile.TrueColor {
+		// 原生图片路径可用：先不显示色块，等图片确认，避免闪一下色块再换图。
+		np.art = ""
+		if m.cover.image != nil {
+			np.coverStatus = "正在显示封面…"
+		}
+	}
+	return np
 }

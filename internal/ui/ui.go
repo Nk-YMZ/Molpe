@@ -4,31 +4,25 @@
 // 播放器、队列与 MPRIS 资源，一切播放状态来自后端推送的 ipc.State 快照，
 // 一切操作通过 IPC 命令发给后端。播放位置等连续变化的量由快照中的位置
 // 锚点本地外推，不向后端周期轮询。
+//
+// 结构上分为壳与页面：壳（本文件）持有连接、共享的播放状态与定时器、封面、
+// 弹窗、全局按键与外层栅格，并维护一个页面栈表达层级（进下一级 push、返回 pop）；
+// 每个页面一个文件（playlists.go / songs.go / login.go），只管自己的数据、按键、
+// 正文与帮助行。渲染统一在 *_view.go，是唯一 import lipgloss 的地方。
 package ui
 
 import (
 	"fmt"
-	"strconv"
 	"strings"
 	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
-	"github.com/charmbracelet/colorprofile"
 
 	"molpe/internal/config"
 	"molpe/internal/ipc"
 	"molpe/internal/netease"
 	"molpe/internal/queue"
-)
-
-type page int
-
-const (
-	pageChecking  page = iota // 等待后端确认登录态
-	pageLogin                 // 二维码登录
-	pagePlaylists             // 一级菜单：歌单列表
-	pageSongs                 // 二级菜单：歌单内歌曲（左封面/歌词，右歌曲列表）
 )
 
 type keyMap struct {
@@ -84,7 +78,66 @@ func defaultKeyMap() keyMap {
 	}
 }
 
-// Model 是 TUI 的根模型。
+// screen 是正文区的一个页面。壳只通过这组方法与页面交互，不关心具体是哪个页面；
+// 页面通过 *Model 读写壳持有的共享状态（按键表、播放快照、封面、提示等）。
+type screen interface {
+	// update 处理壳没有消费的消息：页面按键、自己发起的请求结果与定时器、窗口尺寸。
+	update(m *Model, msg tea.Msg) tea.Cmd
+	// stateApplied 在每次后端状态快照应用完毕后调用，页面据此跟随播放状态
+	// （如光标定位到当前曲、刷新二维码）。
+	stateApplied(m *Model, prev, cur ipc.State) tea.Cmd
+	// reload 重拉页面自己的数据（全局刷新与重连后）。
+	reload(m *Model) tea.Cmd
+	// body 产出正文区快照。
+	body(m *Model) bodyView
+	// help 返回底部帮助行的按键（壳会在末尾追加后台/退出）。
+	help(m *Model) []key.Binding
+	// embedsCover 报告页面是否在正文内画封面与歌词：外层歌词区随之收起，
+	// 封面下载与终端图片传输随之启用。
+	embedsCover() bool
+}
+
+// page 标识当前页面，决定 current() 返回哪个页面实例。
+type page int
+
+const (
+	pageChecking  page = iota // 等待后端确认登录态
+	pageLogin                 // 登录页
+	pagePlaylists             // 一级菜单：歌单列表
+	pageSongs                 // 二级菜单：歌单内歌曲
+)
+
+// checkingScreen 是入口页面：等待后端确认登录态，没有任何交互。
+type checkingScreen struct{}
+
+func (checkingScreen) update(*Model, tea.Msg) tea.Cmd                    { return nil }
+func (checkingScreen) stateApplied(*Model, ipc.State, ipc.State) tea.Cmd { return nil }
+func (checkingScreen) reload(*Model) tea.Cmd                             { return nil }
+func (checkingScreen) body(*Model) bodyView {
+	return bodyView{kind: bodyNotice, notice: "正在检查登录状态…"}
+}
+func (checkingScreen) help(*Model) []key.Binding { return nil }
+func (checkingScreen) embedsCover() bool         { return false }
+
+// current 返回当前页面。
+func (m *Model) current() screen {
+	switch m.page {
+	case pageLogin:
+		return &m.login
+	case pagePlaylists:
+		return &m.playlists
+	case pageSongs:
+		return &m.songs
+	}
+	return checkingScreen{}
+}
+
+// atEntry 报告当前是否处于入口页面（检查登录态/登录页）。
+func (m *Model) atEntry() bool {
+	return m.page == pageChecking || m.page == pageLogin
+}
+
+// Model 是 TUI 的根模型（壳）。
 type Model struct {
 	srv  *ipc.Client
 	dirs config.Dirs
@@ -95,9 +148,9 @@ type Model struct {
 	keys      keyMap
 
 	page      page
-	login     loginModel
-	playlists playlistsPage
-	songs     songsPage
+	login     loginScreen
+	playlists playlistsScreen
+	songs     songsScreen
 	popup     queuePopup    // 播放队列弹窗
 	picker    themePicker   // 主题选择弹窗
 	quality   qualityPicker // 音质选择弹窗
@@ -123,7 +176,6 @@ type Model struct {
 	lyricSeq        int  // 定时器序号，用于丢弃暂停/切歌后残留的过期定时器
 	progressTicking bool // 进度条定时器是否在运行
 	progressSeq     int  // 定时器序号，用于丢弃暂停/切歌后残留的过期定时器
-	loginTicking    bool // 登录页状态行帧动画定时器是否在运行
 
 	revealTarget  []rune // 逐字出现的目标文本（切歌后的“歌名 - 艺术家”）
 	revealN       int    // 已出现的字符数
@@ -183,24 +235,6 @@ func New(client *ipc.Client, st ipc.State, cfg config.Config, dirs config.Dirs, 
 // ServerGone 报告与后端的连接是否已断开（供 main 在退出后提示）。
 func (m Model) ServerGone() bool { return m.serverGone }
 
-// ShortHelp 返回当前页面的按键提示（供底部帮助行渲染）。
-func (m Model) ShortHelp() []key.Binding {
-	switch m.page {
-	case pageLogin:
-		return []key.Binding{m.keys.Quality, m.keys.Refresh, m.keys.Detach, m.keys.Quit}
-	case pagePlaylists:
-		return []key.Binding{m.keys.Up, m.keys.Down, m.keys.Enter, m.keys.Quality, m.keys.SeekBack, m.keys.Next, m.keys.Prev,
-			m.keys.ModeCycle, m.keys.Queue, m.keys.Theme, m.keys.VolumeUp, m.keys.Refresh, m.keys.Detach, m.keys.Quit}
-	case pageSongs:
-		enter := m.keys.Enter
-		enter.SetHelp("enter", "播放")
-		return []key.Binding{m.keys.Up, m.keys.Down, enter, m.keys.Toggle, m.keys.Quality, m.keys.SeekBack, m.keys.PlayNext,
-			m.keys.Next, m.keys.Prev, m.keys.ModeCycle, m.keys.Queue, m.keys.Theme, m.keys.VolumeUp, m.keys.Back, m.keys.Detach, m.keys.Quit}
-	default:
-		return []key.Binding{m.keys.Detach, m.keys.Quit}
-	}
-}
-
 func (m Model) Init() tea.Cmd {
 	return tea.Batch(listenServerCmd(m.srv), m.initCmd, m.graphics.init())
 }
@@ -211,14 +245,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 // handle 是 Update 之外的统一入口：原地修改 Model，只返回需要执行的 Cmd。
-// 共享的播放状态、定时器与弹窗在此处理；其余消息交给当前页面（见 handleKey）
-// 与图片协商（见 handleGraphics）。
+// 共享的播放状态、定时器与弹窗在此处理；其余消息交给当前页面与图片协商。
 func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		m.playlists.list.SetHeight(m.listHeight())
-		m.songs.list.SetHeight(songsLayout(m.width, m.songsBodyHeight(), m.lyricLines).listHeight)
 		if m.popup.open {
 			m.popup.height = max(5, min(queuePopupMaxRows, m.height-6))
 			m.popup.ensureVisible()
@@ -229,7 +260,7 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		if m.quality.open {
 			m.quality.list.SetHeight(qualityPickerHeight(m.height))
 		}
-		return m.syncCover()
+		return tea.Batch(m.syncCover(), m.current().update(m, msg))
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case serverEventMsg:
@@ -249,42 +280,6 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.reconnecting = false
 		m.serverGone = true
 		return m.quitGraphics()
-	case playlistsFetchedMsg:
-		m.playlists.loading = false
-		m.playlists.err = msg.err
-		if msg.err == nil {
-			m.playlists.list.SetItems(msg.playlists)
-			return nil
-		}
-		// 拉取失败：自动重试直到成功（重试本身即网络探测）。
-		return m.schedulePlaylistsRetry()
-	case playlistsRetryMsg:
-		// 已成功、正在拉取或已有新失败（新定时器已安排）时不重复发起。
-		if m.playlists.err == nil || m.playlists.loading {
-			return nil
-		}
-		m.playlists.loading = true
-		return fetchPlaylistsCmd(m.srv)
-	case songsFetchedMsg:
-		// 过期响应（快速切换歌单时先发出的慢请求）直接丢弃。
-		if msg.playlistID != m.songs.playlist.ID {
-			return nil
-		}
-		m.songs.loading = false
-		m.songs.err = msg.err
-		if msg.err == nil {
-			m.songs.list.SetItems(msg.songs)
-			m.followCurrent()
-			return nil
-		}
-		return m.scheduleSongsRetry(msg.playlistID)
-	case songsRetryMsg:
-		// 离开歌曲页后不再后台重试（重新进入歌单会触发全新拉取）。
-		if m.page != pageSongs || msg.playlistID != m.songs.playlist.ID || m.songs.err == nil || m.songs.loading {
-			return nil
-		}
-		m.songs.loading = true
-		return fetchSongsCmd(m.srv, msg.playlistID)
 	case lyricsMsg:
 		return m.applyLyrics(msg)
 	case coverLoadedMsg:
@@ -321,23 +316,9 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 		m.revealTicking = false
 		m.revealN++
 		return m.scheduleRevealTick()
-	case qrArtMsg:
-		if msg.url == m.login.renderedURL {
-			m.login.art = msg.art
-			if msg.err != nil {
-				m.login.status = "渲染二维码失败：" + msg.err.Error()
-			}
-		}
-		return m.scheduleLoginTick()
-	case loginTickMsg:
-		m.loginTicking = false
-		if m.page != pageLogin {
-			return nil
-		}
-		m.login.frame++
-		return m.scheduleLoginTick()
 	}
-	return m.handleGraphics(msg)
+	// 其余消息要么属于当前页面（拉取结果、定时器），要么属于图片协商，各看各的。
+	return tea.Batch(m.current().update(m, msg), m.handleGraphics(msg))
 }
 
 // handleServerEvent 处理后端推送的事件，并重新挂起事件监听。
@@ -364,7 +345,8 @@ func (m *Model) handleServerEvent(msg ipc.Message) tea.Cmd {
 	return tea.Batch(cmd, listen)
 }
 
-// applyState 应用后端推送的状态快照：页面流转、切歌重置、定时器调度。
+// applyState 应用后端推送的状态快照：入口页面流转、切歌重置与定时器调度，
+// 最后通知当前页面并刷新封面与弹窗。
 func (m *Model) applyState(st ipc.State) tea.Cmd {
 	prev := m.st
 	m.st = st
@@ -372,21 +354,16 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 
 	var cmds []tea.Cmd
 
-	// 页面流转：登录态确认后按账号状态进入对应页面。
+	// 入口页面流转：登录态确认后，已登录进一级菜单，未登录进登录页
+	// （二维码会话由后端在确认未登录后自动创建，含过期重建）。
 	if st.Checked {
 		switch {
-		case st.Account != nil && (m.page == pageChecking || m.page == pageLogin):
+		case st.Account != nil && m.atEntry():
 			m.page = pagePlaylists
-			cmds = append(cmds, m.fetchPlaylists())
+			cmds = append(cmds, m.playlists.load(m))
 		case st.Account == nil && m.page == pageChecking:
-			// 二维码会话由后端在确认未登录后自动创建（含过期重建）。
 			m.page = pageLogin
 		}
-	}
-
-	// 二维码会话变化：更新状态文案并按需重新渲染字符画。
-	if qrChanged(prev.QR, st.QR) {
-		cmds = append(cmds, m.updateQR(st.QR))
 	}
 
 	// 记住最近一次后端报告的实际等级：切歌拉取播放地址期间新曲目的等级未知
@@ -395,31 +372,14 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 		m.lastLevel = st.Playing.Level
 	}
 
-	// 播放状态变化。
-	prevID, curID := int64(-1), int64(-1)
-	if prev.Playing != nil {
-		prevID = prev.Playing.Song.ID
-	}
-	if st.Playing != nil {
-		curID = st.Playing.Song.ID
-	}
-	trackChanged := curID != prevID
+	// 播放状态变化：切歌时重置歌词与定时器，按意图安排曲名逐字出现。
+	trackChanged := playingID(prev.Playing) != playingID(st.Playing)
 	if trackChanged {
-		// 光标跟到新曲上（它在本歌单里时）。
-		m.followCurrent()
-		m.errNote = ""
-		m.note = ""
-		m.noteIsErr = false
+		m.errNote, m.note, m.noteIsErr = "", "", false
 		// 切歌后重置歌词，残留滚动定时器由序号作废；新歌词由后端推送。
-		m.lyrics = nil
-		m.lyricSongID = 0
-		m.lyricCur = -1
-		m.lyricTicking = false
-		m.lyricSeq++
-		m.progressTicking = false
-		m.progressSeq++
-		m.revealTicking = false
-		m.revealSeq++
+		m.lyrics, m.lyricSongID, m.lyricCur = nil, 0, -1
+		m.lyricTicking, m.progressTicking, m.revealTicking = false, false, false
+		m.lyricSeq, m.progressSeq, m.revealSeq = m.lyricSeq+1, m.progressSeq+1, m.revealSeq+1
 		if st.Playing != nil {
 			m.revealTarget = []rune(st.Playing.Song.Name + " - " + st.Playing.Song.Artists)
 			// 待播/歌曲间隔中直接完整显示；开播时（含间隔到期）再逐字出现。
@@ -430,20 +390,18 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 				cmds = append(cmds, m.scheduleRevealTick())
 			}
 		} else {
-			m.revealTarget = nil
-			m.revealN = 0
+			m.revealTarget, m.revealN = nil, 0
 		}
 	} else if prev.GapLeft > 0 && st.GapLeft == 0 && st.Playing != nil && !st.Paused {
 		// 歌曲间隔到期开播：曲名逐字出现。
-		m.revealN = 0
-		m.revealTicking = false
+		m.revealN, m.revealTicking = 0, false
 		m.revealSeq++
 		cmds = append(cmds, m.scheduleRevealTick())
 	}
 	if trackChanged || prev.Paused != st.Paused || prev.Loading != st.Loading {
 		cmds = append(cmds, m.scheduleProgressTick())
 	}
-	cmds = append(cmds, m.resetLyricTick())
+	cmds = append(cmds, m.resetLyricTick(), m.current().stateApplied(m, prev, st))
 
 	// 队列弹窗随状态刷新；播放停止时关闭。
 	if m.popup.open {
@@ -459,24 +417,20 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
+// handleKey 处理按键：弹窗优先，其次是任何页面都生效的全局键，最后交给当前页面。
 func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
-	if m.quality.open {
+	switch {
+	case m.quality.open:
 		return m.updateQualityPicker(msg)
-	}
-	// 弹窗打开时按键全部由弹窗处理（主题选择弹窗优先）。
-	if m.picker.open {
+	case m.picker.open:
 		return m.updatePicker(msg)
-	}
-	if m.popup.open {
+	case m.popup.open:
 		return m.updatePopup(msg)
 	}
-
 	if cmd, ok := m.quitKey(msg); ok {
 		return cmd
 	}
-
-	// 全局刷新（自救）：任何页面可用，强制前后端重新对齐所有状态，
-	// 不影响当前播放与队列。
+	// 全局刷新（自救）：任何页面可用，强制前后端重新对齐所有状态，不影响当前播放与队列。
 	if key.Matches(msg, m.keys.Refresh) {
 		return m.globalRefresh()
 	}
@@ -487,14 +441,12 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		m.openQualityPicker()
 		return nil
 	}
-
 	if key.Matches(msg, m.keys.Toggle) && m.st.Playing != nil {
 		_ = m.srv.Send(ipc.TToggle, nil)
 		return nil
 	}
-
-	// 队列与音量控制在非登录页全局可用。
-	if m.page != pageLogin {
+	// 播放控制在入口页面（检查登录态/登录页）不可用：此时还没有可控制的播放。
+	if !m.atEntry() {
 		switch {
 		case key.Matches(msg, m.keys.Queue):
 			if m.st.Playing == nil {
@@ -528,53 +480,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 	}
-
-	switch m.page {
-	case pagePlaylists:
-		switch {
-		case key.Matches(msg, m.keys.Up):
-			m.playlists.list.Move(-1)
-		case key.Matches(msg, m.keys.Down):
-			m.playlists.list.Move(1)
-		case key.Matches(msg, m.keys.Top):
-			m.playlists.list.GoTop()
-		case key.Matches(msg, m.keys.Bottom):
-			m.playlists.list.GoBottom()
-		case key.Matches(msg, m.keys.Enter):
-			p, ok := m.playlists.list.Selected()
-			if !ok {
-				return nil
-			}
-			m.songs = songsPage{playlist: p, loading: true}
-			m.songs.list.SetHeight(songsLayout(m.width, m.songsBodyHeight(), m.lyricLines).listHeight)
-			m.page = pageSongs
-			return m.fetchSongs(p.ID)
-		}
-	case pageSongs:
-		switch {
-		case key.Matches(msg, m.keys.Up):
-			m.songs.list.Move(-1)
-		case key.Matches(msg, m.keys.Down):
-			m.songs.list.Move(1)
-		case key.Matches(msg, m.keys.Top):
-			m.songs.list.GoTop()
-		case key.Matches(msg, m.keys.Bottom):
-			m.songs.list.GoBottom()
-		case key.Matches(msg, m.keys.Back):
-			m.page = pagePlaylists
-		case key.Matches(msg, m.keys.Enter), key.Matches(msg, m.keys.PlayNext):
-			song, ok := m.songs.list.Selected()
-			if !ok {
-				return nil
-			}
-			if key.Matches(msg, m.keys.PlayNext) {
-				_ = m.srv.Send(ipc.TPlayNext, ipc.PlayNextCmd{Song: song})
-			} else if err := m.srv.Send(ipc.TPlaySong, ipc.PlaySongCmd{Playlist: m.songs.list.Items(), Song: song}); err != nil {
-				return m.setNote("播放失败："+err.Error(), true)
-			}
-		}
-	}
-	return nil
+	return m.current().update(m, msg)
 }
 
 // quitKey 处理退出类按键：q 完全退出（通知后端停止播放并结束），
@@ -606,47 +512,27 @@ func (m *Model) setNote(s string, isErr bool) tea.Cmd {
 	return tea.Tick(noteTTL, func(time.Time) tea.Msg { return noteExpiredMsg{id} })
 }
 
-// songsBodyHeight 二级菜单的正文区高度：歌词画在左栏，外层歌词区与其上间距不占位；
-// 底部进度条/状态栏/帮助行与各间距锚定在屏幕底部。
-func (m Model) songsBodyHeight() int {
-	return max(1, m.height-chromeFixed-m.lyricGapBelow-m.playbackGapBelow)
+// bodyHeight 正文区高度：底部进度条/状态栏/帮助行与各间距锚定在屏幕底部；
+// 封面内嵌的页面歌词画在正文内，外层歌词区与其上间距不占位。
+func (m Model) bodyHeight(embedsCover bool) int {
+	h := m.height - chromeFixed - m.lyricGapBelow - m.playbackGapBelow
+	if !embedsCover {
+		h -= m.lyricLines + m.lyricGapAbove
+	}
+	return max(1, h)
 }
 
-// listHeight 一级菜单列表的可见行数：正文区比二级菜单多出外层歌词区与其上间距，其余相同。
+// listHeight 普通页面列表的可见行数。
 func (m Model) listHeight() int {
-	return max(1, m.songsBodyHeight()-m.lyricLines-m.lyricGapAbove)
+	return m.bodyHeight(false)
 }
 
-// globalRefresh 全局刷新（r 键）：后端重新对齐播放/登录/歌词状态并推送
-// 全量快照；前端重新拉取歌单列表与当前歌单歌曲。幂等，连按无害。
+// globalRefresh 全局刷新（r 键或重连后）：后端重新对齐播放/登录/歌词状态并推送
+// 全量快照，封面失败状态清零，当前页面重拉自己的数据。幂等，连按无害。
 func (m *Model) globalRefresh() tea.Cmd {
 	_ = m.srv.Send(ipc.TRefresh, nil)
-	var cmds []tea.Cmd
 	m.cover.failed = false
-	cmds = append(cmds, m.syncCover())
-	if c := m.fetchPlaylists(); c != nil {
-		cmds = append(cmds, c)
-	}
-	if m.page == pageSongs && m.songs.playlist.ID != 0 {
-		m.songs.loading = true
-		cmds = append(cmds, m.fetchSongs(m.songs.playlist.ID))
-	}
-	return tea.Batch(cmds...)
-}
-
-// fetchPlaylists 向后端请求歌单列表。
-func (m *Model) fetchPlaylists() tea.Cmd {
-	if m.st.Account == nil {
-		return nil
-	}
-	m.playlists.loading = true
-	m.playlists.err = nil
-	return fetchPlaylistsCmd(m.srv)
-}
-
-// fetchSongs 向后端请求歌单歌曲。
-func (m *Model) fetchSongs(playlistID int64) tea.Cmd {
-	return fetchSongsCmd(m.srv, playlistID)
+	return tea.Batch(m.syncCover(), m.current().reload(m))
 }
 
 func (m Model) View() tea.View {
@@ -659,17 +545,20 @@ func (m Model) View() tea.View {
 
 // buildViewState 将 Model 收敛为一帧界面的纯数据快照，供渲染层消费。
 // 列表项等已有切片直接引用，不做拷贝；歌词文本逐条复制以隔离内部类型。
-func (m Model) buildViewState() viewState {
+func (m *Model) buildViewState() viewState {
+	cur := m.current()
 	s := viewState{
 		width:            m.width,
 		height:           m.height,
 		headerRight:      m.headerRight(),
+		embedsCover:      cur.embedsCover(),
 		lyricCur:         m.lyricCur,
 		lyricLines:       m.lyricLines,
 		gapAbove:         m.lyricGapAbove,
 		gapBelow:         m.lyricGapBelow,
 		playbackGapBelow: m.playbackGapBelow,
-		helpBindings:     m.ShortHelp(),
+		helpBindings:     append(cur.help(m), m.keys.Detach, m.keys.Quit),
+		body:             cur.body(m),
 	}
 	s.progress = progressView{pos: m.playPos(), ok: m.st.Playing != nil}
 	if m.st.Playing != nil {
@@ -681,23 +570,6 @@ func (m Model) buildViewState() viewState {
 			s.lyrics[i] = l.Text
 		}
 	}
-
-	switch m.page {
-	case pageChecking:
-		s.body = bodyView{kind: bodyNotice, notice: "正在检查登录状态…"}
-	case pageLogin:
-		s.body = bodyView{kind: bodyLogin, login: loginView{
-			art:    m.login.art,
-			status: m.login.status,
-			notice: m.login.notice,
-			frame:  m.login.frame,
-		}}
-	case pagePlaylists:
-		s.body = m.playlistsBody()
-	case pageSongs:
-		s.body = m.songsBody()
-	}
-
 	s.status = m.statusState()
 
 	if m.popup.open {
@@ -734,53 +606,6 @@ func (m Model) buildViewState() viewState {
 		}
 	}
 	return s
-}
-
-func (m Model) playlistsBody() bodyView {
-	switch {
-	case m.playlists.loading:
-		return bodyView{kind: bodyNotice, notice: "正在加载歌单…"}
-	case m.playlists.err != nil:
-		return bodyView{kind: bodyNotice, notice: m.playlists.err.Error() + "，自动重试中（按 r 立即刷新）", isErr: true}
-	}
-	return bodyView{kind: bodyList, list: playlistList(m.playlists.list, m.theme.Glyphs)}
-}
-
-// songsBody 将二级菜单收敛为快照：右栏为歌单内歌曲列表（在播曲目带标记），
-// 左栏为在播曲目的封面、曲名与歌词。
-func (m Model) songsBody() bodyView {
-	switch {
-	case m.songs.loading:
-		return bodyView{kind: bodyNotice, notice: "正在加载歌曲…"}
-	case m.songs.err != nil:
-		return bodyView{kind: bodyNotice, notice: m.songs.err.Error() + "，自动重试中（按 r 立即刷新）", isErr: true}
-	}
-	v := songsView{
-		title:      m.songs.playlist.Name,
-		titleNote:  fmt.Sprintf("%d 首", m.songs.playlist.TrackCount),
-		list:       songList(m.songs.list, m.st.Playing, m.theme.Glyphs),
-		nowPlaying: nowPlayingView{coverStatus: "未在播放"},
-	}
-	if p := m.st.Playing; p != nil {
-		np := &v.nowPlaying
-		np.title, np.artist, np.album = p.Song.Name, p.Song.Artists, p.Song.Album
-		np.coverStatus = "暂无专辑封面"
-		if m.cover.loading {
-			np.coverStatus = "正在加载封面…"
-		} else if m.cover.failed {
-			np.coverStatus = "封面加载失败\n" + m.cover.errorText + "\n按 r 重试"
-		}
-		np.art = m.cover.art
-		if m.graphics.ready {
-			np.art = renderGraphicsPlaceholder(m.graphics.id, m.graphics.width, m.graphics.height)
-		} else if m.graphics.allowed && !m.graphics.failed && m.graphics.profile == colorprofile.TrueColor {
-			np.art = ""
-			if m.cover.image != nil {
-				np.coverStatus = "正在显示封面…"
-			}
-		}
-	}
-	return bodyView{kind: bodySongs, songs: v}
 }
 
 // headerRight 构建头部右侧的次要信息：模式 · 音质 · 音量。
@@ -867,44 +692,10 @@ func modeLabel(mode queue.Mode) string {
 	return "未知"
 }
 
-// followCurrent 把二级菜单的光标移到正在播放的曲目上（它在本歌单里时）；
-// 列表加载完成与切歌时调用。
-func (m *Model) followCurrent() {
-	if p := m.st.Playing; p != nil {
-		m.songs.list.Select(func(s netease.Song) bool { return s.ID == p.Song.ID })
+// playingID 返回快照中在播曲目的 ID；没有在播曲目为 -1。
+func playingID(p *ipc.Playing) int64 {
+	if p == nil {
+		return -1
 	}
-}
-
-// playlistList 将歌单拍平为列式列表项：序号 / 标记（创建✎ / 收藏♥）/ 歌单名 / 曲目数（右列）。
-func playlistList(l listModel[netease.Playlist], g Glyphs) listView {
-	return l.snapshot(func(i int, p netease.Playlist) listItemView {
-		mark := g.PlaylistStarred
-		if p.Created {
-			mark = g.PlaylistCreated
-		}
-		return listItemView{
-			index:   strconv.Itoa(i + 1),
-			marker:  mark,
-			primary: p.Name,
-			right:   fmt.Sprintf("%d 首", p.TrackCount),
-		}
-	})
-}
-
-// songList 将歌曲拍平为列式列表项：序号 / 标记（在播▶，否则留空占位保持列宽稳定）/
-// 歌名 / 艺术家 / 时长（右列）。
-func songList(l listModel[netease.Song], playing *ipc.Playing, g Glyphs) listView {
-	return l.snapshot(func(i int, s netease.Song) listItemView {
-		it := listItemView{
-			index:     strconv.Itoa(i + 1),
-			marker:    " ",
-			primary:   s.Name,
-			secondary: s.Artists,
-			right:     fmt.Sprintf("%02d:%02d", int(s.Duration.Minutes()), int(s.Duration.Seconds())%60),
-		}
-		if playing != nil && s.ID == playing.Song.ID {
-			it.marker, it.current = strings.TrimSpace(g.Playing), true
-		}
-		return it
-	})
+	return p.Song.ID
 }

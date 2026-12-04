@@ -1,0 +1,190 @@
+// 二级菜单：歌单内歌曲。宽窗口左栏为在播曲目的封面、曲名与歌词，右栏为歌曲列表；
+// 窄窗口歌词在上、列表在下。
+
+package ui
+
+import (
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+	"time"
+
+	"charm.land/bubbles/v2/key"
+	tea "charm.land/bubbletea/v2"
+
+	"molpe/internal/ipc"
+	"molpe/internal/netease"
+)
+
+// songsScreen 是二级菜单。歌词与封面由壳持有（见 nowPlaying），本页只管歌曲列表、
+// 加载状态与光标：列表加载完成与切歌时光标跟到正在播放的曲目上（它在本歌单里时）。
+type songsScreen struct {
+	list     listModel[netease.Song]
+	playlist netease.Playlist
+	loading  bool
+	err      error
+}
+
+// songsFetchedMsg 歌曲拉取结果；playlistID 用于丢弃快速切换歌单时先发出的慢响应。
+type songsFetchedMsg struct {
+	playlistID int64
+	songs      []netease.Song
+	err        error
+}
+
+// songsRetryMsg 歌曲拉取失败后的自动重试定时器到期；playlistID 同上。
+type songsRetryMsg struct{ playlistID int64 }
+
+// newSongsScreen 进入某歌单并开始拉取歌曲。
+func newSongsScreen(m *Model, p netease.Playlist) (*songsScreen, tea.Cmd) {
+	s := &songsScreen{playlist: p, loading: true}
+	s.resize(m)
+	return s, s.load(m)
+}
+
+// load 重拉本歌单歌曲；失败后自动重试直到成功、离开本页或切换歌单。
+func (s *songsScreen) load(m *Model) tea.Cmd {
+	s.loading, s.err = true, nil
+	return fetchSongsCmd(m.srv, s.playlist.ID)
+}
+
+func (s *songsScreen) resize(m *Model) {
+	s.list.SetHeight(songsLayout(m.width, m.bodyHeight(true), m.lyricLines).listHeight)
+}
+
+func (s *songsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		s.resize(m)
+	case tea.KeyPressMsg:
+		return s.handleKey(m, msg)
+	case songsFetchedMsg:
+		// 过期响应（快速切换歌单时先发出的慢请求）直接丢弃。
+		if msg.playlistID != s.playlist.ID {
+			return nil
+		}
+		s.loading, s.err = false, msg.err
+		if msg.err != nil {
+			return scheduleSongsRetry(s.playlist.ID)
+		}
+		s.list.SetItems(msg.songs)
+		s.follow(m)
+	case songsRetryMsg:
+		// 已成功、正在拉取或已有新失败（新定时器已安排）时不重复发起。
+		if s.err == nil || s.loading {
+			return nil
+		}
+		return s.load(m)
+	}
+	return nil
+}
+
+func (s *songsScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	switch {
+	case key.Matches(msg, m.keys.Up):
+		s.list.Move(-1)
+	case key.Matches(msg, m.keys.Down):
+		s.list.Move(1)
+	case key.Matches(msg, m.keys.Top):
+		s.list.GoTop()
+	case key.Matches(msg, m.keys.Bottom):
+		s.list.GoBottom()
+	case key.Matches(msg, m.keys.Back):
+		m.page = pagePlaylists
+	case key.Matches(msg, m.keys.Enter), key.Matches(msg, m.keys.PlayNext):
+		song, ok := s.list.Selected()
+		if !ok {
+			return nil
+		}
+		if key.Matches(msg, m.keys.PlayNext) {
+			_ = m.srv.Send(ipc.TPlayNext, ipc.PlayNextCmd{Song: song})
+		} else if err := m.srv.Send(ipc.TPlaySong, ipc.PlaySongCmd{Playlist: s.list.Items(), Song: song}); err != nil {
+			return m.setNote("播放失败："+err.Error(), true)
+		}
+	}
+	return nil
+}
+
+// stateApplied 切歌时光标跟到新曲上。
+func (s *songsScreen) stateApplied(m *Model, prev, cur ipc.State) tea.Cmd {
+	if playingID(prev.Playing) != playingID(cur.Playing) {
+		s.follow(m)
+	}
+	return nil
+}
+
+// follow 把光标移到正在播放的曲目上（它在本歌单里时）。
+func (s *songsScreen) follow(m *Model) {
+	if p := m.st.Playing; p != nil {
+		s.list.Select(func(song netease.Song) bool { return song.ID == p.Song.ID })
+	}
+}
+
+// body 产出正文快照：右栏为歌曲列表，左栏为在播曲目的封面与曲名。
+func (s *songsScreen) body(m *Model) bodyView {
+	switch {
+	case s.loading:
+		return bodyView{kind: bodyNotice, notice: "正在加载歌曲…"}
+	case s.err != nil:
+		return bodyView{kind: bodyNotice, notice: s.err.Error() + "，自动重试中（按 r 立即刷新）", isErr: true}
+	}
+	return bodyView{kind: bodySongs, songs: songsView{
+		title:      s.playlist.Name,
+		titleNote:  fmt.Sprintf("%d 首", s.playlist.TrackCount),
+		list:       songList(s.list, m.st.Playing, m.theme.Glyphs),
+		nowPlaying: m.nowPlaying(),
+	}}
+}
+
+func (s *songsScreen) reload(m *Model) tea.Cmd { return s.load(m) }
+
+func (s *songsScreen) help(m *Model) []key.Binding {
+	enter := m.keys.Enter
+	enter.SetHelp("enter", "播放")
+	return []key.Binding{m.keys.Up, m.keys.Down, enter, m.keys.Toggle, m.keys.Quality, m.keys.SeekBack, m.keys.PlayNext,
+		m.keys.Next, m.keys.Prev, m.keys.ModeCycle, m.keys.Queue, m.keys.Theme, m.keys.VolumeUp, m.keys.Back, m.keys.Refresh}
+}
+
+func (s *songsScreen) embedsCover() bool { return true }
+
+// fetchSongsCmd 向后端请求歌单歌曲。
+func fetchSongsCmd(c *ipc.Client, playlistID int64) tea.Cmd {
+	return func() tea.Msg {
+		resp, err := c.Request(ipc.TGetSongs, ipc.GetSongsCmd{PlaylistID: playlistID})
+		if err != nil {
+			return songsFetchedMsg{playlistID: playlistID, err: err}
+		}
+		var sm ipc.SongsMsg
+		if err := resp.DecodeData(&sm); err != nil {
+			return songsFetchedMsg{playlistID: playlistID, err: err}
+		}
+		if sm.Err != "" {
+			return songsFetchedMsg{playlistID: playlistID, err: errors.New(sm.Err)}
+		}
+		return songsFetchedMsg{playlistID: playlistID, songs: sm.Songs}
+	}
+}
+
+// scheduleSongsRetry 安排一次自动重试（间隔见 fetchRetryInterval）。
+func scheduleSongsRetry(playlistID int64) tea.Cmd {
+	return tea.Tick(fetchRetryInterval, func(time.Time) tea.Msg { return songsRetryMsg{playlistID: playlistID} })
+}
+
+// songList 将歌曲拍平为列式列表项：序号 / 标记（在播▶，否则留空占位保持列宽稳定）/
+// 歌名 / 艺术家 / 时长（右列）。
+func songList(l listModel[netease.Song], playing *ipc.Playing, g Glyphs) listView {
+	return l.snapshot(func(i int, s netease.Song) listItemView {
+		it := listItemView{
+			index:     strconv.Itoa(i + 1),
+			marker:    " ",
+			primary:   s.Name,
+			secondary: s.Artists,
+			right:     fmt.Sprintf("%02d:%02d", int(s.Duration.Minutes()), int(s.Duration.Seconds())%60),
+		}
+		if playing != nil && s.ID == playing.Song.ID {
+			it.marker, it.current = strings.TrimSpace(g.Playing), true
+		}
+		return it
+	})
+}

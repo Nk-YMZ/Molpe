@@ -11,7 +11,6 @@ import (
 type loginView struct {
 	art    string // 二维码字符画
 	status string
-	notice string
 	frame  int // 状态行动画帧序号
 }
 
@@ -21,9 +20,6 @@ var loginFrames = []string{"▖", "▘", "▝", "▗"}
 // renderLogin 渲染登录页：二维码装框居中，下方为带动画帧的状态行。
 func renderLogin(l loginView, sty styles, width int) string {
 	var blocks []string
-	if l.notice != "" {
-		blocks = append(blocks, centerLine(sty.Muted.Render(l.notice), width), "")
-	}
 	if l.art != "" {
 		box := lipgloss.NewStyle().Padding(0, 1)
 		if !sty.noBorder {

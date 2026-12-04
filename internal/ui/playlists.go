@@ -1,61 +1,113 @@
+// 一级菜单：歌单列表。
+
 package ui
 
 import (
 	"errors"
+	"fmt"
+	"strconv"
 	"time"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 
 	"molpe/internal/ipc"
 	"molpe/internal/netease"
 )
 
-// playlistsPage 是一级菜单：歌单列表。
-type playlistsPage struct {
+// playlistsScreen 是一级菜单：用户创建与收藏的歌单。
+type playlistsScreen struct {
 	list    listModel[netease.Playlist]
 	loading bool
 	err     error
 }
 
-// songsPage 是二级菜单：歌单内歌曲，左栏为在播曲目的封面与歌词。
-type songsPage struct {
-	list     listModel[netease.Song]
-	playlist netease.Playlist
-	loading  bool
-	err      error
-}
-
-// fetchRetryInterval 歌单/歌曲拉取失败后的自动重试间隔。
-// 重试本身即网络探测：网络恢复后最多一个间隔内自动加载。
-const fetchRetryInterval = 5 * time.Second
-
-// playlistsRetryMsg 歌单列表自动重试定时器到期。
-type playlistsRetryMsg struct{}
-
-// songsRetryMsg 歌单歌曲自动重试定时器到期；playlistID 用于丢弃切换歌单后的残留。
-type songsRetryMsg struct{ playlistID int64 }
-
-// schedulePlaylistsRetry 歌单列表拉取失败后安排自动重试；
-// 重复失败重复安排，成功后由守卫条件（err==nil）自然终止。
-func (m *Model) schedulePlaylistsRetry() tea.Cmd {
-	return tea.Tick(fetchRetryInterval, func(time.Time) tea.Msg { return playlistsRetryMsg{} })
-}
-
-// scheduleSongsRetry 歌单歌曲拉取失败后安排自动重试（同上）。
-func (m *Model) scheduleSongsRetry(playlistID int64) tea.Cmd {
-	return tea.Tick(fetchRetryInterval, func(time.Time) tea.Msg { return songsRetryMsg{playlistID} })
-}
-
+// playlistsFetchedMsg 歌单列表拉取结果。
 type playlistsFetchedMsg struct {
 	playlists []netease.Playlist
 	err       error
 }
 
-type songsFetchedMsg struct {
-	playlistID int64 // 请求的目标歌单，用于丢弃过期响应
-	songs      []netease.Song
-	err        error
+// playlistsRetryMsg 歌单列表拉取失败后的自动重试定时器到期。
+type playlistsRetryMsg struct{}
+
+// fetchRetryInterval 歌单/歌曲拉取失败后的自动重试间隔：重试本身即网络探测，
+// 网络恢复后最多一个间隔内自动加载。
+const fetchRetryInterval = 5 * time.Second
+
+// load 重拉歌单列表（未登录不发请求）；失败后自动重试直到成功。
+func (s *playlistsScreen) load(m *Model) tea.Cmd {
+	if m.st.Account == nil {
+		return nil
+	}
+	s.loading, s.err = true, nil
+	return fetchPlaylistsCmd(m.srv)
 }
+
+func (s *playlistsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		s.list.SetHeight(m.listHeight())
+	case tea.KeyPressMsg:
+		return s.handleKey(m, msg)
+	case playlistsFetchedMsg:
+		s.loading, s.err = false, msg.err
+		if msg.err != nil {
+			return tea.Tick(fetchRetryInterval, func(time.Time) tea.Msg { return playlistsRetryMsg{} })
+		}
+		s.list.SetItems(msg.playlists)
+	case playlistsRetryMsg:
+		// 已成功、正在拉取或已有新失败（新定时器已安排）时不重复发起。
+		if s.err == nil || s.loading {
+			return nil
+		}
+		return s.load(m)
+	}
+	return nil
+}
+
+func (s *playlistsScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	switch {
+	case key.Matches(msg, m.keys.Up):
+		s.list.Move(-1)
+	case key.Matches(msg, m.keys.Down):
+		s.list.Move(1)
+	case key.Matches(msg, m.keys.Top):
+		s.list.GoTop()
+	case key.Matches(msg, m.keys.Bottom):
+		s.list.GoBottom()
+	case key.Matches(msg, m.keys.Enter):
+		p, ok := s.list.Selected()
+		if !ok {
+			return nil
+		}
+		next, cmd := newSongsScreen(m, p)
+		m.songs, m.page = *next, pageSongs
+		return cmd
+	}
+	return nil
+}
+
+func (s *playlistsScreen) stateApplied(*Model, ipc.State, ipc.State) tea.Cmd { return nil }
+
+func (s *playlistsScreen) body(m *Model) bodyView {
+	switch {
+	case s.loading:
+		return bodyView{kind: bodyNotice, notice: "正在加载歌单…"}
+	case s.err != nil:
+		return bodyView{kind: bodyNotice, notice: s.err.Error() + "，自动重试中（按 r 立即刷新）", isErr: true}
+	}
+	return bodyView{kind: bodyList, list: playlistList(s.list, m.theme.Glyphs)}
+}
+
+func (s *playlistsScreen) reload(m *Model) tea.Cmd { return s.load(m) }
+
+func (s *playlistsScreen) help(m *Model) []key.Binding {
+	return []key.Binding{m.keys.Up, m.keys.Down, m.keys.Enter, m.keys.Quality, m.keys.SeekBack, m.keys.Next, m.keys.Prev,
+		m.keys.ModeCycle, m.keys.Queue, m.keys.Theme, m.keys.VolumeUp, m.keys.Refresh}
+}
+
+func (s *playlistsScreen) embedsCover() bool { return false }
 
 // fetchPlaylistsCmd 向后端请求歌单列表。
 func fetchPlaylistsCmd(c *ipc.Client) tea.Cmd {
@@ -75,20 +127,18 @@ func fetchPlaylistsCmd(c *ipc.Client) tea.Cmd {
 	}
 }
 
-// fetchSongsCmd 向后端请求歌单歌曲。
-func fetchSongsCmd(c *ipc.Client, playlistID int64) tea.Cmd {
-	return func() tea.Msg {
-		resp, err := c.Request(ipc.TGetSongs, ipc.GetSongsCmd{PlaylistID: playlistID})
-		if err != nil {
-			return songsFetchedMsg{playlistID: playlistID, err: err}
+// playlistList 将歌单拍平为列式列表项：序号 / 标记（创建✎ / 收藏♥）/ 歌单名 / 曲目数（右列）。
+func playlistList(l listModel[netease.Playlist], g Glyphs) listView {
+	return l.snapshot(func(i int, p netease.Playlist) listItemView {
+		mark := g.PlaylistStarred
+		if p.Created {
+			mark = g.PlaylistCreated
 		}
-		var sm ipc.SongsMsg
-		if err := resp.DecodeData(&sm); err != nil {
-			return songsFetchedMsg{playlistID: playlistID, err: err}
+		return listItemView{
+			index:   strconv.Itoa(i + 1),
+			marker:  mark,
+			primary: p.Name,
+			right:   fmt.Sprintf("%d 首", p.TrackCount),
 		}
-		if sm.Err != "" {
-			return songsFetchedMsg{playlistID: playlistID, err: errors.New(sm.Err)}
-		}
-		return songsFetchedMsg{playlistID: playlistID, songs: sm.Songs}
-	}
+	})
 }
