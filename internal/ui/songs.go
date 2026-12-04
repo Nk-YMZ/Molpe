@@ -91,7 +91,7 @@ func (s *songsScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case key.Matches(msg, m.keys.Bottom):
 		s.list.GoBottom()
 	case key.Matches(msg, m.keys.Back):
-		m.page = pagePlaylists
+		m.pop()
 	case key.Matches(msg, m.keys.Enter), key.Matches(msg, m.keys.PlayNext):
 		song, ok := s.list.Selected()
 		if !ok {

@@ -1,4 +1,4 @@
-// 渲染层：唯一允许使用 lipgloss 的地方（theme.go 除外）。
+// 渲染层：唯一允许使用 lipgloss 的地方（theme.go 与各 *_view.go）。
 // 交互层在 View 前先把 Model 收敛为 viewState 纯数据快照，渲染函数只消费
 // 快照与 styles，不接触 netease/queue 等内部类型。
 //

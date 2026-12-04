@@ -45,7 +45,7 @@ func TestQualityKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer client.Close()
-	m := Model{srv: client, st: state, keys: defaultKeyMap(), width: 80, height: 30, page: pageLogin}
+	m := Model{srv: client, st: state, keys: defaultKeyMap(), width: 80, height: 30, stack: []screen{&loginScreen{}}}
 	m.handleKey(qualityKey('a'))
 	if !m.quality.open || m.quality.list.cursor != 4 {
 		t.Fatal("a 应打开音质弹窗，并定位到当前偏好")
@@ -67,7 +67,7 @@ func TestQualityKeys(t *testing.T) {
 }
 
 func TestQualityCancel(t *testing.T) {
-	m := Model{st: ipc.State{Quality: "hires", QualitySelection: true}, keys: defaultKeyMap(), height: 30}
+	m := Model{stack: []screen{checkingScreen{}}, st: ipc.State{Quality: "hires", QualitySelection: true}, keys: defaultKeyMap(), height: 30}
 	m.openQualityPicker()
 	m.handleKey(qualityKey(tea.KeyEscape))
 	if m.quality.open || m.st.Quality != "hires" {
@@ -81,7 +81,7 @@ func TestQualityCancel(t *testing.T) {
 }
 
 func TestQualityRender(t *testing.T) {
-	m := Model{st: ipc.State{Quality: "hires", Playing: &ipc.Playing{Level: "lossless"}}, keys: defaultKeyMap(), width: 40, height: 14}
+	m := Model{stack: []screen{checkingScreen{}}, st: ipc.State{Quality: "hires", Playing: &ipc.Playing{Level: "lossless"}}, keys: defaultKeyMap(), width: 40, height: 14}
 	m.openQualityPicker()
 	view := m.buildViewState().quality
 	out := strip(renderQualityPicker(*view, testStyles(), m.width, m.height))
@@ -98,7 +98,7 @@ func TestQualityRender(t *testing.T) {
 }
 
 func TestQualityDecodeDetails(t *testing.T) {
-	m := Model{st: ipc.State{Quality: "hires", Playing: &ipc.Playing{Level: "lossless", Codec: "flac", SampleRate: 48000, SampleFormat: "s32"}}, keys: defaultKeyMap(), width: 80, height: 30}
+	m := Model{stack: []screen{checkingScreen{}}, st: ipc.State{Quality: "hires", Playing: &ipc.Playing{Level: "lossless", Codec: "flac", SampleRate: 48000, SampleFormat: "s32"}}, keys: defaultKeyMap(), width: 80, height: 30}
 	// 音质以接口等级为准：偏好 Hi-Res、接口给的是无损时，头部与弹窗都显示无损。
 	if !strings.Contains(m.headerRight(), "无损") {
 		t.Fatal("头部应以接口等级为准")
@@ -119,7 +119,7 @@ func TestQualityDecodeDetails(t *testing.T) {
 // 头部音质在切歌取址期间沿用上一首的实际等级：无损切无损纹丝不动，
 // 无损切 Hi-Res 只变一次，没有当前曲目时回到偏好。
 func TestHeaderQualitySticky(t *testing.T) {
-	m := Model{keys: defaultKeyMap()}
+	m := Model{stack: []screen{checkingScreen{}}, keys: defaultKeyMap()}
 	apply := func(st ipc.State) string {
 		_ = m.applyState(st)
 		return m.headerRight()

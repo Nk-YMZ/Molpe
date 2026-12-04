@@ -166,7 +166,7 @@ func TestRenderProgressNarrow(t *testing.T) {
 
 func TestRenderHintFits(t *testing.T) {
 	sty := testStyles()
-	m := Model{keys: defaultKeyMap(), page: pageSongs}
+	m := Model{keys: defaultKeyMap(), stack: []screen{&songsScreen{}}}
 	out := strip(renderHint(m.buildViewState().helpBindings, 40, sty))
 	if ansi.StringWidth(out) > 40 {
 		t.Errorf("帮助行超出宽度: %d: %q", ansi.StringWidth(out), out)

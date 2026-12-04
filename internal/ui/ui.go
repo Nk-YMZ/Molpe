@@ -97,16 +97,6 @@ type screen interface {
 	embedsCover() bool
 }
 
-// page 标识当前页面，决定 current() 返回哪个页面实例。
-type page int
-
-const (
-	pageChecking  page = iota // 等待后端确认登录态
-	pageLogin                 // 登录页
-	pagePlaylists             // 一级菜单：歌单列表
-	pageSongs                 // 二级菜单：歌单内歌曲
-)
-
 // checkingScreen 是入口页面：等待后端确认登录态，没有任何交互。
 type checkingScreen struct{}
 
@@ -119,22 +109,39 @@ func (checkingScreen) body(*Model) bodyView {
 func (checkingScreen) help(*Model) []key.Binding { return nil }
 func (checkingScreen) embedsCover() bool         { return false }
 
-// current 返回当前页面。
+// current 返回栈顶页面。
 func (m *Model) current() screen {
-	switch m.page {
-	case pageLogin:
-		return &m.login
-	case pagePlaylists:
-		return &m.playlists
-	case pageSongs:
-		return &m.songs
-	}
-	return checkingScreen{}
+	return m.stack[len(m.stack)-1]
 }
 
-// atEntry 报告当前是否处于入口页面（检查登录态/登录页）。
+// push 进入下一级页面。
+func (m *Model) push(s screen) {
+	m.stack = append(m.stack, s)
+}
+
+// pop 返回上一级页面。
+func (m *Model) pop() {
+	m.stack = m.stack[:len(m.stack)-1]
+}
+
+// show 把页面设为唯一的根页面（入口页面流转用）。
+func (m *Model) show(s screen) {
+	m.stack = []screen{s}
+}
+
+// atEntry 报告当前是否处于入口页面（检查登录态/登录页）：此时没有可控制的播放。
 func (m *Model) atEntry() bool {
-	return m.page == pageChecking || m.page == pageLogin
+	switch m.current().(type) {
+	case checkingScreen, *loginScreen:
+		return true
+	}
+	return false
+}
+
+// onLogin 报告当前是否在登录页。
+func (m *Model) onLogin() bool {
+	_, ok := m.current().(*loginScreen)
+	return ok
 }
 
 // Model 是 TUI 的根模型（壳）。
@@ -147,15 +154,12 @@ type Model struct {
 	sty       styles
 	keys      keyMap
 
-	page      page
-	login     loginScreen
-	playlists playlistsScreen
-	songs     songsScreen
-	popup     queuePopup    // 播放队列弹窗
-	picker    themePicker   // 主题选择弹窗
-	quality   qualityPicker // 音质选择弹窗
-	cover     coverModel
-	graphics  graphicsModel
+	stack    []screen      // 页面栈：栈底为入口页面，进下一级 push、返回 pop
+	popup    queuePopup    // 播放队列弹窗
+	picker   themePicker   // 主题选择弹窗
+	quality  qualityPicker // 音质选择弹窗
+	cover    coverModel
+	graphics graphicsModel
 
 	st        ipc.State // 最新服务端状态快照
 	stAt      time.Time // 快照接收时刻（播放位置本地外推的基准）
@@ -218,6 +222,7 @@ func New(client *ipc.Client, st ipc.State, cfg config.Config, dirs config.Dirs, 
 		themeName:        themeName,
 		sty:              newStyles(theme),
 		keys:             defaultKeyMap(),
+		stack:            []screen{checkingScreen{}},
 	}
 	if cfgErr != nil {
 		m.errNote = "配置文件有误，已按默认配置运行：" + cfgErr.Error()
@@ -354,15 +359,16 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 
 	var cmds []tea.Cmd
 
-	// 入口页面流转：登录态确认后，已登录进一级菜单，未登录进登录页
-	// （二维码会话由后端在确认未登录后自动创建，含过期重建）。
+	// 入口页面流转：登录态确认后，已登录进一级菜单；未登录（含登录态在服务端失效）
+	// 进登录页，二维码会话由后端自动创建（含过期重建）。已在登录页则不动，
+	// 避免每次快照都重建二维码渲染。
 	if st.Checked {
 		switch {
 		case st.Account != nil && m.atEntry():
-			m.page = pagePlaylists
-			cmds = append(cmds, m.playlists.load(m))
-		case st.Account == nil && m.page == pageChecking:
-			m.page = pageLogin
+			m.show(&playlistsScreen{})
+			cmds = append(cmds, m.current().reload(m))
+		case st.Account == nil && !m.onLogin():
+			m.show(&loginScreen{})
 		}
 	}
 
@@ -528,11 +534,15 @@ func (m Model) listHeight() int {
 }
 
 // globalRefresh 全局刷新（r 键或重连后）：后端重新对齐播放/登录/歌词状态并推送
-// 全量快照，封面失败状态清零，当前页面重拉自己的数据。幂等，连按无害。
+// 全量快照，封面失败状态清零，栈里每一级页面重拉自己的数据。幂等，连按无害。
 func (m *Model) globalRefresh() tea.Cmd {
 	_ = m.srv.Send(ipc.TRefresh, nil)
 	m.cover.failed = false
-	return tea.Batch(m.syncCover(), m.current().reload(m))
+	cmds := []tea.Cmd{m.syncCover()}
+	for _, s := range m.stack {
+		cmds = append(cmds, s.reload(m))
+	}
+	return tea.Batch(cmds...)
 }
 
 func (m Model) View() tea.View {

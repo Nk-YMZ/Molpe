@@ -82,7 +82,7 @@ func (s *playlistsScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 			return nil
 		}
 		next, cmd := newSongsScreen(m, p)
-		m.songs, m.page = *next, pageSongs
+		m.push(next)
 		return cmd
 	}
 	return nil

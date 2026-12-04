@@ -20,8 +20,8 @@ import (
 )
 
 func graphicsFixture() Model {
-	m := Model{page: pageSongs, theme: DefaultTheme(), keys: defaultKeyMap(), width: 146, height: 41, lyricLines: 5, lyricGapBelow: 1, playbackGapBelow: 1}
-	m.songs.playlist = netease.Playlist{Name: "测试歌单"}
+	s := &songsScreen{playlist: netease.Playlist{Name: "测试歌单"}}
+	m := Model{stack: []screen{&playlistsScreen{}, s}, theme: DefaultTheme(), keys: defaultKeyMap(), width: 146, height: 41, lyricLines: 5, lyricGapBelow: 1, playbackGapBelow: 1}
 	m.st.Playing = &ipc.Playing{Song: netease.Song{ID: 1, CoverURL: "https://example.test/cover"}}
 	m.cover.url = "https://example.test/cover"
 	m.cover.image = coverFixture()
@@ -195,7 +195,7 @@ func TestGraphicsLifecycle(t *testing.T) {
 	}
 	next, _ = m.Update(qualityKey('b'))
 	m = next.(Model)
-	if m.page == pageSongs || m.graphics.id != retainedID {
+	if len(m.stack) != 1 || m.graphics.id != retainedID {
 		t.Fatal("浏览页应隐藏占位符并保留可复用图片")
 	}
 	if strings.ContainsRune(renderRoot(m.buildViewState(), testStyles()), kitty.Placeholder) {

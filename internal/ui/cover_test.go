@@ -157,7 +157,7 @@ func TestCoverInvalid(t *testing.T) {
 }
 
 func TestCoverState(t *testing.T) {
-	m := Model{page: pageSongs, width: 80, height: 30, theme: DefaultTheme(), lyricGapBelow: 1, playbackGapBelow: 1}
+	m := Model{stack: []screen{&songsScreen{}}, width: 80, height: 30, theme: DefaultTheme(), lyricGapBelow: 1, playbackGapBelow: 1}
 	m.st.Playing = &ipc.Playing{Song: netease.Song{ID: 1, CoverURL: "https://example.test/a"}}
 	_ = m.syncCover()
 	oldSeq := m.cover.seq
@@ -196,12 +196,13 @@ func TestCoverState(t *testing.T) {
 func TestSongsLayout(t *testing.T) {
 	for _, lyricLines := range []int{1, 5, 15} {
 		for _, size := range [][2]int{{300, 90}, {180, 52}, {146, 41}, {120, 40}, {80, 24}, {60, 20}, {40, 14}, {20, 10}} {
-			m := Model{page: pageSongs, theme: DefaultTheme(), keys: defaultKeyMap(), width: size[0], height: size[1], lyricLines: lyricLines, lyricGapBelow: 1, playbackGapBelow: 1}
+			s := &songsScreen{}
+			m := Model{stack: []screen{s}, theme: DefaultTheme(), keys: defaultKeyMap(), width: size[0], height: size[1], lyricLines: lyricLines, lyricGapBelow: 1, playbackGapBelow: 1}
 			m.st.Playing = &ipc.Playing{Song: netease.Song{ID: 1, Name: "当前歌曲", Artists: "演唱者", Album: "专辑名称"}}
 			m.st.Paused = true
-			m.songs.playlist = netease.Playlist{Name: "测试歌单", TrackCount: 2}
-			m.songs.list.SetItems([]netease.Song{m.st.Playing.Song, {ID: 2, Name: "列表第二首", Artists: "列表歌手"}})
-			m.songs.list.SetHeight(songsLayout(m.width, m.bodyHeight(true), m.lyricLines).listHeight)
+			s.playlist = netease.Playlist{Name: "测试歌单", TrackCount: 2}
+			s.list.SetItems([]netease.Song{m.st.Playing.Song, {ID: 2, Name: "列表第二首", Artists: "列表歌手"}})
+			s.list.SetHeight(songsLayout(m.width, m.bodyHeight(true), m.lyricLines).listHeight)
 			m.cover.image = coverFixture()
 			m.refreshCoverArt()
 			m.lyrics = []netease.LyricLine{{Text: "上一句歌词"}, {Text: "当前歌词"}, {Text: "下一句歌词"}}
@@ -245,20 +246,21 @@ func TestSongsLayout(t *testing.T) {
 
 func TestSongsListState(t *testing.T) {
 	songs := []netease.Song{{ID: 1, Name: "第一首"}, {ID: 2, Name: "第二首"}, {ID: 3, Name: "第三首"}}
-	m := Model{page: pageSongs, keys: defaultKeyMap(), width: 146, height: 41, lyricLines: 5, theme: DefaultTheme()}
+	s := &songsScreen{}
+	m := Model{stack: []screen{s}, keys: defaultKeyMap(), width: 146, height: 41, lyricLines: 5, theme: DefaultTheme()}
 	m.st.Playing = &ipc.Playing{Song: songs[1]}
 	m.st.Paused = true
-	m.songs.list.SetItems(songs)
-	m.songs.follow(&m)
-	if m.songs.list.cursor != 1 {
+	s.list.SetItems(songs)
+	s.follow(&m)
+	if s.list.cursor != 1 {
 		t.Fatal("加载完成后光标应定位到当前曲")
 	}
 	m.handleKey(qualityKey('j'))
-	if m.songs.list.cursor != 2 {
+	if s.list.cursor != 2 {
 		t.Fatal("j 应选择下一行")
 	}
 	_ = m.applyState(m.st)
-	if m.songs.list.cursor != 2 {
+	if s.list.cursor != 2 {
 		t.Fatal("普通状态推送不能重置用户选择")
 	}
 	list := m.buildViewState().body.songs.list
@@ -267,25 +269,25 @@ func TestSongsListState(t *testing.T) {
 	}
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 40, Height: 14})
 	m = next.(Model)
-	if m.songs.list.cursor != 2 {
+	if s.list.cursor != 2 {
 		t.Fatal("缩放应保留选择")
 	}
 	m.handleKey(qualityKey('k'))
-	if m.songs.list.cursor != 1 {
+	if s.list.cursor != 1 {
 		t.Fatal("k 应选择上一行")
 	}
 	st := m.st
 	st.Playing = &ipc.Playing{Song: songs[2]}
 	_ = m.applyState(st)
-	if m.songs.list.cursor != 2 {
+	if s.list.cursor != 2 {
 		t.Fatal("切歌应定位当前曲")
 	}
 	m.handleKey(qualityKey('g'))
-	if m.songs.list.cursor != 0 {
+	if s.list.cursor != 0 {
 		t.Fatal("g 应跳转顶部")
 	}
 	m.handleKey(qualityKey('G'))
-	if m.songs.list.cursor != 2 {
+	if s.list.cursor != 2 {
 		t.Fatal("G 应跳转底部")
 	}
 }
@@ -320,10 +322,11 @@ func TestPlayerListCommands(t *testing.T) {
 	}
 	defer client.Close()
 	songs := []netease.Song{{ID: 1, Name: "第一首"}, {ID: 2, Name: "第二首"}}
-	m := Model{srv: client, page: pageSongs, keys: defaultKeyMap(), width: 100, height: 35, lyricLines: 5}
+	s := &songsScreen{}
+	m := Model{srv: client, stack: []screen{s}, keys: defaultKeyMap(), width: 100, height: 35, lyricLines: 5}
 	m.st.Playing = &ipc.Playing{Song: songs[0]}
-	m.songs.list.SetItems(songs)
-	m.songs.list.Move(1)
+	s.list.SetItems(songs)
+	s.list.Move(1)
 	for _, code := range []rune{tea.KeyEnter, 'n'} {
 		m.handleKey(qualityKey(code))
 		select {
@@ -396,7 +399,7 @@ func TestCoverFailureDetails(t *testing.T) {
 	if err == nil || !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &urlErr) || strings.Contains(err.Error(), "hidden") {
 		t.Fatal("网络错误应保留原因并省略完整请求地址")
 	}
-	m := Model{page: pageSongs, theme: DefaultTheme(), keys: defaultKeyMap(), width: 146, height: 41, lyricLines: 5, lyricGapBelow: 1, playbackGapBelow: 1}
+	m := Model{stack: []screen{&songsScreen{}}, theme: DefaultTheme(), keys: defaultKeyMap(), width: 146, height: 41, lyricLines: 5, lyricGapBelow: 1, playbackGapBelow: 1}
 	m.st.Playing = &ipc.Playing{Song: netease.Song{ID: 1}}
 	next, _ := m.Update(coverLoadedMsg{url: "", seq: 0, err: errors.New("封面服务器返回 HTTP 403")})
 	m = next.(Model)

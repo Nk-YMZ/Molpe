@@ -37,7 +37,7 @@ func TestLyricLineAt(t *testing.T) {
 func TestLyricsSeekReschedules(t *testing.T) {
 	lines := []netease.LyricLine{{Time: 1, Text: "一"}, {Time: 5, Text: "二"}, {Time: 10, Text: "三"}, {Time: 30, Text: "四"}}
 	for _, paused := range []bool{false, true} {
-		m := Model{page: pageSongs, theme: DefaultTheme(), lyrics: lines, lyricSongID: 1, lyricLines: 5, width: 120, height: 40}
+		m := Model{stack: []screen{&songsScreen{}}, theme: DefaultTheme(), lyrics: lines, lyricSongID: 1, lyricLines: 5, width: 120, height: 40}
 		st := ipc.State{Playing: &ipc.Playing{Song: netease.Song{ID: 1}}, Paused: paused, Pos: 2}
 		m.st, m.stAt = st, time.Now()
 		_ = m.resetLyricTick()
@@ -71,7 +71,7 @@ func TestLyricsSeekReschedules(t *testing.T) {
 }
 
 func TestLyricsReplacementResetsTimer(t *testing.T) {
-	m := Model{st: ipc.State{Playing: &ipc.Playing{Song: netease.Song{ID: 1}}, Pos: 7}, stAt: time.Now(), lyricTicking: true, lyricSeq: 3}
+	m := Model{stack: []screen{checkingScreen{}}, st: ipc.State{Playing: &ipc.Playing{Song: netease.Song{ID: 1}}, Pos: 7}, stAt: time.Now(), lyricTicking: true, lyricSeq: 3}
 	_ = m.applyLyrics(ipc.LyricsMsg{SongID: 1, Lines: []netease.LyricLine{{Time: 0, Text: "一"}, {Time: 5, Text: "二"}, {Time: 8, Text: "三"}}})
 	if m.lyricCur != 1 || m.lyricSeq <= 3 || !m.lyricTicking {
 		t.Fatal("更新歌词应按当前进度重建下一句计时")

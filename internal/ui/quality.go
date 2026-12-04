@@ -1,3 +1,5 @@
+// 音质等级的中文标签。
+
 package ui
 
 func qualityLabel(q string) string {
