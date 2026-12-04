@@ -41,7 +41,7 @@ func defaultKeyMap() keyMap {
 		Down:       key.NewBinding(key.WithKeys("j", "down"), key.WithHelp("j/↓", "下移")),
 		Top:        key.NewBinding(key.WithKeys("g"), key.WithHelp("g", "顶部")),
 		Bottom:     key.NewBinding(key.WithKeys("G"), key.WithHelp("G", "底部")),
-		Enter:      key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "进入/播放")),
+		Enter:      key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "确认")),
 		Back:       key.NewBinding(key.WithKeys("b", "esc"), key.WithHelp("b/esc", "返回")),
 		Toggle:     key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "播放/暂停")),
 		SeekBack:   key.NewBinding(key.WithKeys("left"), key.WithHelp("←/→", "快退/快进")),
@@ -67,4 +67,20 @@ func defaultKeyMap() keyMap {
 // 且猜不出来的键；其余按键都在 ? 弹窗里。
 func (km keyMap) helpLine() []key.Binding {
 	return []key.Binding{km.Prev, km.PlayNext, km.VolumeUp, km.Detach, km.Quit, km.Help}
+}
+
+// helpGroup 是 ? 弹窗里的一个分组。
+type helpGroup struct {
+	name string
+	keys []key.Binding
+}
+
+// helpGroups 是 ? 弹窗的内容：按分组列出全部按键，顺序即显示顺序，键名与说明取各绑定的
+// 帮助文本。新增按键时按归属加进对应分组即可（成对的键只列带帮助文本的那个）。
+func (km keyMap) helpGroups() []helpGroup {
+	return []helpGroup{
+		{"通用", []key.Binding{km.Help, km.Quit, km.Detach, km.Refresh, km.VolumeUp, km.Quality, km.Theme}},
+		{"播放", []key.Binding{km.Toggle, km.Prev, km.SeekBack, km.ModeCycle, km.PlayNext, km.Queue, km.Delete}},
+		{"浏览", []key.Binding{km.Up, km.Down, km.Top, km.Bottom, km.Enter, km.Back}},
+	}
 }

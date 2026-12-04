@@ -53,7 +53,7 @@ type stateAware interface {
 // popups 列出全部弹窗，即弹窗的登记处，顺序即查找打开者的顺序。
 // 元素是指向当前 Model 副本的指针，只在单次消息处理内有效，不得保存。
 func (m *Model) popups() []popup {
-	return []popup{&m.queuePopup, &m.themePicker, &m.qualityPicker}
+	return []popup{&m.helpPopup, &m.queuePopup, &m.themePicker, &m.qualityPicker}
 }
 
 // openPopup 返回当前打开的弹窗；没有时为 nil。

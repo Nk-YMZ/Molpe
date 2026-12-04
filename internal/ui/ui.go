@@ -113,6 +113,7 @@ type Model struct {
 	keys      keyMap
 
 	stack         []screen      // 页面栈：栈底为入口页面，进下一级 push、返回 pop
+	helpPopup     helpPopup     // 快捷键说明弹窗（开关与分发经 popup 接口，见 popup.go）
 	queuePopup    queuePopup    // 播放队列弹窗（开关与分发经 popup 接口，见 popup.go）
 	themePicker   themePicker   // 主题选择弹窗
 	qualityPicker qualityPicker // 音质选择弹窗
@@ -391,6 +392,11 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		if cmd, handled := p.handleKey(m, msg); handled {
 			return cmd
 		}
+	}
+	// 全局键在任何页面生效；弹窗打开时也一样（其他弹窗的触发键会切换到对应弹窗）。
+	if key.Matches(msg, m.keys.Help) {
+		m.togglePopup(&m.helpPopup)
+		return nil
 	}
 	// 全局刷新（自救）：任何页面可用，强制前后端重新对齐所有状态，不影响当前播放与队列。
 	if key.Matches(msg, m.keys.Refresh) {
