@@ -27,9 +27,8 @@ type page int
 const (
 	pageChecking  page = iota // 等待后端确认登录态
 	pageLogin                 // 二维码登录
-	pagePlaylists             // 歌单列表
-	pageSongs                 // 歌单内歌曲
-	pagePlaying               // 封面、歌词与当前播放歌单
+	pagePlaylists             // 一级菜单：歌单列表
+	pageSongs                 // 二级菜单：歌单内歌曲（左封面/歌词，右歌曲列表）
 )
 
 type keyMap struct {
@@ -53,7 +52,6 @@ type keyMap struct {
 	Delete     key.Binding // 弹窗内删除选中曲目
 	Theme      key.Binding // 主题选择弹窗
 	Quality    key.Binding // 音质选择弹窗
-	Player     key.Binding // 当前播放页
 	Detach     key.Binding // 转入后台：关闭界面，后端继续播放
 	Quit       key.Binding
 }
@@ -81,7 +79,6 @@ func defaultKeyMap() keyMap {
 		Delete:     key.NewBinding(key.WithKeys("delete", "ctrl+d"), key.WithHelp("del", "删除")),
 		Theme:      key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "主题")),
 		Quality:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "音质")),
-		Player:     key.NewBinding(key.WithKeys("v"), key.WithHelp("v", "播放页")),
 		Detach:     key.NewBinding(key.WithKeys("Q"), key.WithHelp("Q", "后台")),
 		Quit:       key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "退出")),
 	}
@@ -97,17 +94,15 @@ type Model struct {
 	sty       styles
 	keys      keyMap
 
-	page         page
-	login        loginModel
-	playlists    playlistsPage
-	songs        songsPage
-	popup        queuePopup    // 播放队列弹窗
-	picker       themePicker   // 主题选择弹窗
-	quality      qualityPicker // 音质选择弹窗
-	cover        coverModel
-	graphics     graphicsModel
-	playerReturn page
-	playerList   listModel
+	page      page
+	login     loginModel
+	playlists playlistsPage
+	songs     songsPage
+	popup     queuePopup    // 播放队列弹窗
+	picker    themePicker   // 主题选择弹窗
+	quality   qualityPicker // 音质选择弹窗
+	cover     coverModel
+	graphics  graphicsModel
 
 	st        ipc.State // 最新服务端状态快照
 	stAt      time.Time // 快照接收时刻（播放位置本地外推的基准）
@@ -194,17 +189,13 @@ func (m Model) ShortHelp() []key.Binding {
 	case pageLogin:
 		return []key.Binding{m.keys.Quality, m.keys.Refresh, m.keys.Detach, m.keys.Quit}
 	case pagePlaylists:
-		return []key.Binding{m.keys.Up, m.keys.Down, m.keys.Enter, m.keys.Player, m.keys.Quality, m.keys.SeekBack, m.keys.Next, m.keys.Prev,
+		return []key.Binding{m.keys.Up, m.keys.Down, m.keys.Enter, m.keys.Quality, m.keys.SeekBack, m.keys.Next, m.keys.Prev,
 			m.keys.ModeCycle, m.keys.Queue, m.keys.Theme, m.keys.VolumeUp, m.keys.Refresh, m.keys.Detach, m.keys.Quit}
 	case pageSongs:
 		enter := m.keys.Enter
 		enter.SetHelp("enter", "播放")
-		return []key.Binding{m.keys.Up, m.keys.Down, enter, m.keys.Player, m.keys.Toggle, m.keys.Quality, m.keys.SeekBack, m.keys.PlayNext,
+		return []key.Binding{m.keys.Up, m.keys.Down, enter, m.keys.Toggle, m.keys.Quality, m.keys.SeekBack, m.keys.PlayNext,
 			m.keys.Next, m.keys.Prev, m.keys.ModeCycle, m.keys.Queue, m.keys.Theme, m.keys.VolumeUp, m.keys.Back, m.keys.Detach, m.keys.Quit}
-	case pagePlaying:
-		enter := m.keys.Enter
-		enter.SetHelp("enter", "播放")
-		return []key.Binding{m.keys.Up, m.keys.Down, enter, m.keys.Toggle, m.keys.SeekBack, m.keys.PlayNext, m.keys.Next, m.keys.Prev, m.keys.Quality, m.keys.Queue, m.keys.Theme, m.keys.VolumeUp, m.keys.Back, m.keys.Detach, m.keys.Quit}
 	default:
 		return []key.Binding{m.keys.Detach, m.keys.Quit}
 	}
@@ -226,9 +217,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		m.playlists.list.SetHeight(m.listHeight(0))
-		m.songs.list.SetHeight(m.listHeight(2))
-		m.playerList.SetHeight(playingLayout(m.width, m.playerHeight(), m.lyricLines).listHeight)
+		m.playlists.list.SetHeight(m.listHeight())
+		m.songs.list.SetHeight(songsLayout(m.width, m.songsBodyHeight(), m.lyricLines).listHeight)
 		if m.popup.open {
 			m.popup.height = max(5, min(queuePopupMaxRows, m.height-6))
 			m.popup.ensureVisible()
@@ -264,8 +254,7 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.playlists.loading = false
 		m.playlists.err = msg.err
 		if msg.err == nil {
-			m.playlists.data = msg.playlists
-			m.playlists.list.SetItems(playlistNames(msg.playlists))
+			m.playlists.list.SetItems(msg.playlists)
 			return m, nil
 		}
 		// 拉取失败：自动重试直到成功（重试本身即网络探测）。
@@ -285,8 +274,8 @@ func (m Model) update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.songs.loading = false
 		m.songs.err = msg.err
 		if msg.err == nil {
-			m.songs.data = msg.songs
-			m.songs.list.SetItems(songNames(msg.songs))
+			m.songs.list.SetItems(msg.songs)
+			m.followCurrent()
 			return m, nil
 		}
 		return m, m.scheduleSongsRetry(msg.playlistID)
@@ -392,9 +381,6 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 		case st.Account != nil && (m.page == pageChecking || m.page == pageLogin):
 			m.page = pagePlaylists
 			cmds = append(cmds, m.fetchPlaylists())
-			if st.Playing != nil {
-				cmds = append(cmds, m.openPlayer())
-			}
 		case st.Account == nil && m.page == pageChecking:
 			// 二维码会话由后端在确认未登录后自动创建（含过期重建）。
 			m.page = pageLogin
@@ -421,8 +407,9 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 		curID = st.Playing.Song.ID
 	}
 	trackChanged := curID != prevID
-	m.syncPlayerList(prev.Queue.Songs, trackChanged)
 	if trackChanged {
+		// 光标跟到新曲上（它在本歌单里时）。
+		m.followCurrent()
 		m.errNote = ""
 		m.note = ""
 		m.noteIsErr = false
@@ -471,34 +458,8 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 			m.popup.ensureVisible()
 		}
 	}
-	if m.page == pagePlaying && st.Playing == nil && prev.Playing != nil {
-		m.closePlayer()
-	}
 	cmds = append(cmds, m.syncCover())
 	return tea.Batch(cmds...)
-}
-
-// syncPlayerList 保留用户选中项；切歌时跟随当前曲目，删除或换歌单时按歌曲 ID 校正。
-func (m *Model) syncPlayerList(previous []netease.Song, trackChanged bool) {
-	selectedID := int64(-1)
-	if i := m.playerList.Selected(); i >= 0 && i < len(previous) {
-		selectedID = previous[i].ID
-	}
-	if trackChanged && m.st.Playing != nil {
-		selectedID = m.st.Playing.Song.ID
-	}
-	items := make([]string, len(m.st.Queue.Songs))
-	cursor := m.playerList.cursor
-	for i, song := range m.st.Queue.Songs {
-		items[i] = song.Name
-		if song.ID == selectedID {
-			cursor = i
-		}
-	}
-	// 直接替换条目以保留滚动位置，SetItems 会将光标和偏移重置。
-	m.playerList.items = items
-	m.playerList.SetHeight(playingLayout(m.width, m.playerHeight(), m.lyricLines).listHeight)
-	m.playerList.SetCursor(cursor)
 }
 
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
@@ -538,15 +499,6 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	// 队列与音量控制在非登录页全局可用。
 	if m.page != pageLogin {
 		switch {
-		case key.Matches(msg, m.keys.Player):
-			if m.page == pagePlaying {
-				m.closePlayer()
-				return m, nil
-			}
-			if m.st.Playing == nil {
-				return m, m.setNote("当前没有正在播放的曲目", false)
-			}
-			return m, m.openPlayer()
 		case key.Matches(msg, m.keys.Queue):
 			if m.st.Playing == nil {
 				return m, m.setNote("当前没有正在播放的曲目", false)
@@ -581,30 +533,6 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	switch m.page {
-	case pagePlaying:
-		switch {
-		case key.Matches(msg, m.keys.Up):
-			m.playerList.Move(-1)
-		case key.Matches(msg, m.keys.Down):
-			m.playerList.Move(1)
-		case key.Matches(msg, m.keys.Top):
-			m.playerList.GoTop()
-		case key.Matches(msg, m.keys.Bottom):
-			m.playerList.GoBottom()
-		case key.Matches(msg, m.keys.Enter), key.Matches(msg, m.keys.PlayNext):
-			i := m.playerList.Selected()
-			if i < 0 || i >= len(m.st.Queue.Songs) {
-				return m, nil
-			}
-			song := m.st.Queue.Songs[i]
-			if key.Matches(msg, m.keys.PlayNext) {
-				_ = m.srv.Send(ipc.TPlayNext, ipc.PlayNextCmd{Song: song})
-			} else if err := m.srv.Send(ipc.TPlaySong, ipc.PlaySongCmd{Playlist: m.st.Queue.Songs, Song: song}); err != nil {
-				return m, m.setNote("播放失败："+err.Error(), true)
-			}
-		case key.Matches(msg, m.keys.Back):
-			m.closePlayer()
-		}
 	case pagePlaylists:
 		switch {
 		case key.Matches(msg, m.keys.Up):
@@ -616,14 +544,14 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case key.Matches(msg, m.keys.Bottom):
 			m.playlists.list.GoBottom()
 		case key.Matches(msg, m.keys.Enter):
-			i := m.playlists.list.Selected()
-			if i < 0 || i >= len(m.playlists.data) {
+			p, ok := m.playlists.list.Selected()
+			if !ok {
 				return m, nil
 			}
-			m.songs = songsPage{playlist: m.playlists.data[i], loading: true}
-			m.songs.list.SetHeight(m.listHeight(2))
+			m.songs = songsPage{playlist: p, loading: true}
+			m.songs.list.SetHeight(songsLayout(m.width, m.songsBodyHeight(), m.lyricLines).listHeight)
 			m.page = pageSongs
-			return m, m.fetchSongs(m.songs.playlist.ID)
+			return m, m.fetchSongs(p.ID)
 		}
 	case pageSongs:
 		switch {
@@ -637,22 +565,16 @@ func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			m.songs.list.GoBottom()
 		case key.Matches(msg, m.keys.Back):
 			m.page = pagePlaylists
-		case key.Matches(msg, m.keys.Enter):
-			i := m.songs.list.Selected()
-			if i < 0 || i >= len(m.songs.data) {
+		case key.Matches(msg, m.keys.Enter), key.Matches(msg, m.keys.PlayNext):
+			song, ok := m.songs.list.Selected()
+			if !ok {
 				return m, nil
 			}
-			if err := m.srv.Send(ipc.TPlaySong, ipc.PlaySongCmd{Playlist: m.songs.data, Song: m.songs.data[i]}); err != nil {
+			if key.Matches(msg, m.keys.PlayNext) {
+				_ = m.srv.Send(ipc.TPlayNext, ipc.PlayNextCmd{Song: song})
+			} else if err := m.srv.Send(ipc.TPlaySong, ipc.PlaySongCmd{Playlist: m.songs.list.Items(), Song: song}); err != nil {
 				return m, m.setNote("播放失败："+err.Error(), true)
 			}
-			return m, m.openPlayer()
-		case key.Matches(msg, m.keys.PlayNext):
-			i := m.songs.list.Selected()
-			if i < 0 || i >= len(m.songs.data) {
-				return m, nil
-			}
-			_ = m.srv.Send(ipc.TPlayNext, ipc.PlayNextCmd{Song: m.songs.data[i]})
-			return m, nil
 		}
 	}
 	return m, nil
@@ -689,15 +611,15 @@ func (m *Model) setNote(s string, isErr bool) tea.Cmd {
 	return tea.Tick(noteTTL, func(time.Time) tea.Msg { return noteExpiredMsg{id} })
 }
 
-// listHeight 计算列表可见行数；extra 为页面内额外占用的行数。
-// 歌词区固定占用 lyricLines 行，各区块间距与 chromeFixed 行界面框架
-// 一并从可用高度中扣除。
-func (m Model) listHeight(extra int) int {
-	h := m.height - chromeFixed - m.lyricLines - m.lyricGapAbove - m.lyricGapBelow - m.playbackGapBelow - extra
-	if h < 1 {
-		return 1
-	}
-	return h
+// songsBodyHeight 二级菜单的正文区高度：歌词画在左栏，外层歌词区与其上间距不占位；
+// 底部进度条/状态栏/帮助行与各间距锚定在屏幕底部。
+func (m Model) songsBodyHeight() int {
+	return max(1, m.height-chromeFixed-m.lyricGapBelow-m.playbackGapBelow)
+}
+
+// listHeight 一级菜单列表的可见行数：正文区比二级菜单多出外层歌词区与其上间距，其余相同。
+func (m Model) listHeight() int {
+	return max(1, m.songsBodyHeight()-m.lyricLines-m.lyricGapAbove)
 }
 
 // globalRefresh 全局刷新（r 键）：后端重新对齐播放/登录/歌词状态并推送
@@ -779,36 +701,6 @@ func (m Model) buildViewState() viewState {
 		s.body = m.playlistsBody()
 	case pageSongs:
 		s.body = m.songsBody()
-	case pagePlaying:
-		s.body = bodyView{kind: bodyPlaying}
-		if m.st.Playing != nil {
-			song := m.st.Playing.Song
-			status := "暂无专辑封面"
-			if m.cover.loading {
-				status = "正在加载封面…"
-			} else if m.cover.failed {
-				status = "封面加载失败\n" + m.cover.errorText + "\n按 r 重试"
-			}
-			art := m.cover.art
-			if m.graphics.ready {
-				art = renderGraphicsPlaceholder(m.graphics.id, m.graphics.width, m.graphics.height)
-			} else if m.graphics.allowed && !m.graphics.failed && m.graphics.profile == colorprofile.TrueColor {
-				art = ""
-				if m.cover.image != nil {
-					status = "正在显示封面…"
-				}
-			}
-			s.player = &playerView{art: art, coverStatus: status, title: song.Name, artist: song.Artists, album: song.Album}
-			items := songItems(m.st.Queue.Songs)
-			for i, queued := range m.st.Queue.Songs {
-				if queued.ID == song.ID {
-					items[i].marker = strings.TrimSpace(m.theme.Glyphs.Playing)
-					items[i].current = true
-				}
-			}
-			l := m.playerList
-			s.player.list = listView{items: items, cursor: l.cursor, offset: l.offset, height: l.height}
-		}
 	}
 
 	s.status = m.statusState()
@@ -817,21 +709,19 @@ func (m Model) buildViewState() viewState {
 		s.popup = m.popupState()
 	}
 	if m.picker.open {
-		l := m.picker.list
-		items := make([]listItemView, len(l.items))
-		for i, name := range l.items {
-			items[i] = listItemView{primary: name}
-		}
-		s.picker = &listView{items: items, cursor: l.cursor, offset: l.offset, height: l.height}
+		lv := m.picker.list.snapshot(func(_ int, name string) listItemView { return listItemView{primary: name} })
+		s.picker = &lv
 	}
 	if m.quality.open {
 		l := m.quality.list
-		items := make([]listItemView, len(m.quality.levels))
-		for i, level := range m.quality.levels {
-			items[i].primary = qualityLabel(level)
-			if level == m.st.Quality {
-				items[i].right = "当前偏好"
-			}
+		s.quality = &qualityPickerView{
+			list: l.snapshot(func(_ int, level string) listItemView {
+				it := listItemView{primary: qualityLabel(level)}
+				if level == m.st.Quality {
+					it.right = "当前偏好"
+				}
+				return it
+			}),
 		}
 		actual := "播放后显示实际音质"
 		if m.st.Loading {
@@ -846,7 +736,13 @@ func (m Model) buildViewState() viewState {
 			}
 		}
 		s.quality = &qualityPickerView{
-			list:    listView{items: items, cursor: l.cursor, offset: l.offset, height: l.height},
+			list: l.snapshot(func(_ int, level string) listItemView {
+				it := listItemView{primary: qualityLabel(level)}
+				if level == m.st.Quality {
+					it.right = "当前偏好"
+				}
+				return it
+			}),
 			actual:  actual,
 			details: details,
 		}
@@ -860,33 +756,45 @@ func (m Model) playlistsBody() bodyView {
 		return bodyView{kind: bodyNotice, notice: "正在加载歌单…"}
 	case m.playlists.err != nil:
 		return bodyView{kind: bodyNotice, notice: m.playlists.err.Error() + "，自动重试中（按 r 立即刷新）", isErr: true}
-	default:
-		l := m.playlists.list
-		return bodyView{kind: bodyList, list: listView{
-			items:  playlistItems(m.playlists.data, m.theme.Glyphs),
-			cursor: l.cursor, offset: l.offset, height: l.height,
-		}}
 	}
+	return bodyView{kind: bodyList, list: playlistList(m.playlists.list, m.theme.Glyphs)}
 }
 
+// songsBody 将二级菜单收敛为快照：右栏为歌单内歌曲列表（在播曲目带标记），
+// 左栏为在播曲目的封面、曲名与歌词。
 func (m Model) songsBody() bodyView {
-	b := bodyView{
-		title:     m.songs.playlist.Name,
-		titleNote: fmt.Sprintf("%d 首", m.songs.playlist.TrackCount),
-	}
 	switch {
 	case m.songs.loading:
-		b.kind, b.notice = bodyNotice, "正在加载歌曲…"
+		return bodyView{kind: bodyNotice, notice: "正在加载歌曲…"}
 	case m.songs.err != nil:
-		b.kind, b.notice, b.isErr = bodyNotice, m.songs.err.Error()+"，自动重试中（按 r 立即刷新）", true
-	default:
-		l := m.songs.list
-		b.kind, b.list = bodyList, listView{
-			items:  songItems(m.songs.data),
-			cursor: l.cursor, offset: l.offset, height: l.height,
+		return bodyView{kind: bodyNotice, notice: m.songs.err.Error() + "，自动重试中（按 r 立即刷新）", isErr: true}
+	}
+	v := songsView{
+		title:      m.songs.playlist.Name,
+		titleNote:  fmt.Sprintf("%d 首", m.songs.playlist.TrackCount),
+		list:       songList(m.songs.list, m.st.Playing, m.theme.Glyphs),
+		nowPlaying: nowPlayingView{coverStatus: "未在播放"},
+	}
+	if p := m.st.Playing; p != nil {
+		np := &v.nowPlaying
+		np.title, np.artist, np.album = p.Song.Name, p.Song.Artists, p.Song.Album
+		np.coverStatus = "暂无专辑封面"
+		if m.cover.loading {
+			np.coverStatus = "正在加载封面…"
+		} else if m.cover.failed {
+			np.coverStatus = "封面加载失败\n" + m.cover.errorText + "\n按 r 重试"
+		}
+		np.art = m.cover.art
+		if m.graphics.ready {
+			np.art = renderGraphicsPlaceholder(m.graphics.id, m.graphics.width, m.graphics.height)
+		} else if m.graphics.allowed && !m.graphics.failed && m.graphics.profile == colorprofile.TrueColor {
+			np.art = ""
+			if m.cover.image != nil {
+				np.coverStatus = "正在显示封面…"
+			}
 		}
 	}
-	return b
+	return bodyView{kind: bodySongs, songs: v}
 }
 
 // headerRight 构建头部右侧的次要信息：模式 · 音质 · 音量。
@@ -973,54 +881,44 @@ func modeLabel(mode queue.Mode) string {
 	return "未知"
 }
 
-// playlistNames 返回歌单名列表（仅作为列表模型的条目计数与调试占位；
-// 渲染用的结构化条目由 playlistItems 在快照时构建）。
-func playlistNames(playlists []netease.Playlist) []string {
-	names := make([]string, len(playlists))
-	for i, p := range playlists {
-		names[i] = p.Name
+// followCurrent 把二级菜单的光标移到正在播放的曲目上（它在本歌单里时）；
+// 列表加载完成与切歌时调用。
+func (m *Model) followCurrent() {
+	if p := m.st.Playing; p != nil {
+		m.songs.list.Select(func(s netease.Song) bool { return s.ID == p.Song.ID })
 	}
-	return names
 }
 
-// songNames 返回歌曲名列表（用途同 playlistNames）。
-func songNames(songs []netease.Song) []string {
-	names := make([]string, len(songs))
-	for i, s := range songs {
-		names[i] = s.Name
-	}
-	return names
-}
-
-// playlistItems 将歌单数据拍平为列式列表项：序号 / 标记 / 歌单名 / 曲目数（右列）。
-func playlistItems(playlists []netease.Playlist, g Glyphs) []listItemView {
-	items := make([]listItemView, len(playlists))
-	for i, p := range playlists {
-		mark := g.PlaylistStarred // 收藏
+// playlistList 将歌单拍平为列式列表项：序号 / 标记（创建✎ / 收藏♥）/ 歌单名 / 曲目数（右列）。
+func playlistList(l listModel[netease.Playlist], g Glyphs) listView {
+	return l.snapshot(func(i int, p netease.Playlist) listItemView {
+		mark := g.PlaylistStarred
 		if p.Created {
-			mark = g.PlaylistCreated // 创建
+			mark = g.PlaylistCreated
 		}
-		items[i] = listItemView{
+		return listItemView{
 			index:   strconv.Itoa(i + 1),
 			marker:  mark,
 			primary: p.Name,
 			right:   fmt.Sprintf("%d 首", p.TrackCount),
 		}
-	}
-	return items
+	})
 }
 
-// songItems 将歌曲数据拍平为列式列表项：序号 / 歌名 / 艺术家 / 时长（右列）。
-func songItems(songs []netease.Song) []listItemView {
-	items := make([]listItemView, len(songs))
-	for i, s := range songs {
-		d := s.Duration
-		items[i] = listItemView{
+// songList 将歌曲拍平为列式列表项：序号 / 标记（在播▶，否则留空占位保持列宽稳定）/
+// 歌名 / 艺术家 / 时长（右列）。
+func songList(l listModel[netease.Song], playing *ipc.Playing, g Glyphs) listView {
+	return l.snapshot(func(i int, s netease.Song) listItemView {
+		it := listItemView{
 			index:     strconv.Itoa(i + 1),
+			marker:    " ",
 			primary:   s.Name,
 			secondary: s.Artists,
-			right:     fmt.Sprintf("%02d:%02d", int(d.Minutes()), int(d.Seconds())%60),
+			right:     fmt.Sprintf("%02d:%02d", int(s.Duration.Minutes()), int(s.Duration.Seconds())%60),
 		}
-	}
-	return items
+		if playing != nil && s.ID == playing.Song.ID {
+			it.marker, it.current = strings.TrimSpace(g.Playing), true
+		}
+		return it
+	})
 }

@@ -48,7 +48,7 @@ func TestQualityKeys(t *testing.T) {
 	m := Model{srv: client, st: state, keys: defaultKeyMap(), width: 80, height: 30, page: pageLogin}
 	next, _ := m.handleKey(qualityKey('a'))
 	m = next.(Model)
-	if !m.quality.open || m.quality.list.Selected() != 4 {
+	if !m.quality.open || m.quality.list.cursor != 4 {
 		t.Fatal("a 应打开音质弹窗，并定位到当前偏好")
 	}
 	next, _ = m.handleKey(qualityKey(tea.KeyUp))

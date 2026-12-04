@@ -53,21 +53,20 @@ type listView struct {
 type bodyKind int
 
 const (
-	bodyList    bodyKind = iota // 列表正文
-	bodyNotice                  // 加载/错误等提示
-	bodyLogin                   // 登录页（二维码）
-	bodyPlaying                 // 独立播放页
+	bodyList   bodyKind = iota // 列表正文（一级菜单）
+	bodyNotice                 // 加载/错误等提示
+	bodyLogin                  // 登录页（二维码）
+	bodySongs                  // 二级菜单：左封面/歌词，右歌单列表
 )
 
-// bodyView 正文区快照：title 非空时先渲染标题行（歌曲页）。
+// bodyView 正文区快照。
 type bodyView struct {
-	kind      bodyKind
-	title     string
-	titleNote string // 标题右侧的弱化附注（如曲目数）
-	notice    string
-	isErr     bool
-	list      listView
-	login     loginView
+	kind   bodyKind
+	notice string
+	isErr  bool
+	list   listView  // bodyList
+	login  loginView // bodyLogin
+	songs  songsView // bodySongs
 }
 
 type loginView struct {
@@ -123,11 +122,18 @@ type qualityPickerView struct {
 	details string
 }
 
-type playerView struct {
-	art                  string
-	coverStatus          string
+// songsView 二级菜单正文快照：右栏为歌单列表，左栏为在播曲目的封面与歌词。
+type songsView struct {
+	title, titleNote string         // 右栏标题：歌单名与曲目数
+	list             listView       // 歌单内歌曲，在播曲目带标记
+	nowPlaying       nowPlayingView // 左栏：封面与曲目信息；没有在播曲目时各文本为空
+}
+
+// nowPlayingView 左栏的封面与曲目信息。
+type nowPlayingView struct {
+	art                  string // 封面：色块字符画或终端图片占位符，空时显示 coverStatus
+	coverStatus          string // 封面不可用时的说明（可多行）
 	title, artist, album string
-	list                 listView
 }
 
 // viewState 一帧界面的纯数据快照。
@@ -137,8 +143,7 @@ type viewState struct {
 
 	headerRight string // 头部右侧的次要信息（模式 · 音质 · 音量）
 
-	body   bodyView
-	player *playerView
+	body bodyView
 
 	lyrics           []string // 歌词原文（未截断）
 	lyricCur         int      // 当前歌词行下标，-1 表示尚未到第一句
@@ -174,37 +179,31 @@ func renderRoot(s viewState, sty styles) string {
 func renderContent(s viewState, sty styles) string {
 	// 栅格固定：正文区高度 = 总高 - chromeFixed - 歌词行数 - 各区块间距，
 	// 底部区块（歌词/进度/状态/帮助）锚定在屏幕底部，不随正文内容多少浮动。
+	// 二级菜单的歌词画在左栏，外层歌词区与其上间距随之收起。
 	lyricHeight, gapAbove := s.lyricLines, s.gapAbove
-	if s.body.kind == bodyPlaying {
+	if s.body.kind == bodySongs {
 		lyricHeight, gapAbove = 0, 0
 	}
 	bodyH := max(1, s.height-chromeFixed-lyricHeight-gapAbove-s.gapBelow-s.playbackGapBelow)
-	body := renderBody(s.body, sty, s.width, bodyH)
-	if s.body.kind == bodyPlaying {
-		body = renderPlayer(s, sty, bodyH)
-	}
 	blocks := []string{
 		renderHeader(s.width, s.headerRight, sty),
 		renderRule(s.width, sty),
 		"",
-		body,
+		renderBody(s, sty, bodyH),
 	}
 	for range gapAbove {
 		blocks = append(blocks, "")
 	}
-	if s.body.kind != bodyPlaying {
+	if s.body.kind != bodySongs {
 		blocks = append(blocks, renderLyrics(s.lyrics, s.lyricCur, s.lyricLines, s.width, sty))
 	}
 	for range s.gapBelow {
 		blocks = append(blocks, "")
 	}
-	status := renderStatus(s.status, sty)
-	if s.body.kind == bodyPlaying {
-		status = ansi.Truncate(status, max(1, s.width), "")
-	}
 	blocks = append(blocks,
 		renderProgress(s.progress, s.width, sty),
-		status,
+		// 正文经 lipgloss.Place 铺满整宽时，状态栏超宽会把终端撑出换行、打乱栅格。
+		ansi.Truncate(renderStatus(s.status, sty), max(1, s.width), ""),
 	)
 	for range s.playbackGapBelow {
 		blocks = append(blocks, "")
@@ -269,30 +268,20 @@ func renderRule(width int, sty styles) string {
 
 // renderBody 渲染正文区并钳制到固定行数；提示类内容在区域内居中，
 // 登录页二维码只补不截（截断将无法扫描）。
-func renderBody(b bodyView, sty styles, width, bodyH int) string {
-	switch b.kind {
+func renderBody(s viewState, sty styles, bodyH int) string {
+	switch b := s.body; b.kind {
 	case bodyLogin:
-		return padHeight(renderLogin(b.login, sty, width), bodyH)
+		return padHeight(renderLogin(b.login, sty, s.width), bodyH)
 	case bodyNotice:
 		notice := sty.Faint.Render(b.notice)
 		if b.isErr {
 			notice = sty.Error.Render(b.notice)
 		}
-		return fixHeight(centerLine(notice, width), bodyH)
+		return fixHeight(centerLine(notice, s.width), bodyH)
+	case bodySongs:
+		return renderSongs(s, b.songs, sty, bodyH)
 	default:
-		content := renderList(b.list, sty, width)
-		if b.title != "" {
-			head := sty.Accent2.Render("▍ ") + sty.Title.Render(b.title)
-			if b.titleNote != "" {
-				head += sty.Faint.Render("  " + b.titleNote)
-			}
-			// 标题与列表块左缘对齐（列表块居中时一并缩进）。
-			if ind := listIndent(b.list, sty, width); ind > 0 {
-				head = strings.Repeat(" ", ind) + head
-			}
-			content = lipgloss.JoinVertical(lipgloss.Left, head, "", content)
-		}
-		return fixHeight(content, bodyH)
+		return fixHeight(renderList(b.list, sty, s.width), bodyH)
 	}
 }
 
@@ -584,19 +573,22 @@ func renderLyrics(lines []string, cur, n, width int, sty styles) string {
 	return strings.Join(out, "\n")
 }
 
-type playerGeometry struct {
+// songsGeometry 二级菜单的几何参数。宽窗口为左右双栏：左栏封面 + 曲目信息 + 歌词，
+// 右栏歌单列表；coverWidth 为 0 表示窄窗口，歌词在上、列表在下，不显示封面。
+type songsGeometry struct {
 	coverWidth, coverHeight int
 	leftWidth, listWidth    int
 	lyricHeight, listHeight int
 }
 
-func playingLayout(width, height, lyricLines int) playerGeometry {
+func songsLayout(width, height, lyricLines int) songsGeometry {
 	w := max(1, min(200, width-4))
 	if width < 58 || height < 16 {
 		lyrics := max(1, min(lyricLines, height-5))
-		return playerGeometry{
+		// 歌词 + 空行 + 列表块（标题 + 空行 + listHeight 行）= height。
+		return songsGeometry{
 			leftWidth: max(1, width), listWidth: max(1, width),
-			lyricHeight: lyrics, listHeight: max(1, height-lyrics-4),
+			lyricHeight: lyrics, listHeight: max(1, height-lyrics-3),
 		}
 	}
 	// 为封面至少保留四行，歌词配置较大时按可用高度收拢。
@@ -604,7 +596,7 @@ func playingLayout(width, height, lyricLines int) playerGeometry {
 	leftWidth := min(96, (w-6)/2)
 	coverWidth := min(leftWidth, (height-lyrics-6)*2)
 	coverWidth -= coverWidth % 2
-	return playerGeometry{
+	return songsGeometry{
 		coverWidth: coverWidth, coverHeight: coverWidth / 2,
 		leftWidth: leftWidth, listWidth: w - leftWidth - 6,
 		lyricHeight: lyrics, listHeight: max(1, height-2),
@@ -683,34 +675,50 @@ func renderCoverImage(img image.Image, width, height int, background color.Color
 	return out.String()
 }
 
-func renderPlayer(s viewState, sty styles, height int) string {
-	if s.player == nil {
-		return fixHeight(centerLine(sty.Muted.Render("正在加载歌曲…"), s.width), height)
+// renderTitledList 渲染带标题行的列表块并钳制到 height 行：
+// 「▍ 名称  附注」与列表块左缘对齐（列表块居中时一并缩进）。
+func renderTitledList(title, note string, l listView, sty styles, width, height int) string {
+	head := sty.Accent2.Render("▍ ") + sty.Title.Render(title)
+	if note != "" {
+		head += sty.Faint.Render("  " + note)
 	}
-	p := s.player
-	layout := playingLayout(s.width, height, s.lyricLines)
+	if ind := listIndent(l, sty, width); ind > 0 {
+		head = strings.Repeat(" ", ind) + head
+	}
+	return fixHeight(lipgloss.JoinVertical(lipgloss.Left, head, "", renderList(l, sty, width)), height)
+}
+
+// renderSongs 渲染二级菜单：左栏（封面、曲名/艺术家/专辑、歌词）与右栏歌单列表
+// 双栏并排、整体在正文区居中；窄窗口改为歌词在上、列表在下。
+func renderSongs(s viewState, v songsView, sty styles, height int) string {
+	layout := songsLayout(s.width, height, s.lyricLines)
 	lyrics := renderLyrics(s.lyrics, s.lyricCur, layout.lyricHeight, layout.leftWidth, sty)
 	if len(s.lyrics) == 0 {
 		lyrics = centerLine(sty.Muted.Render("暂无歌词"), layout.leftWidth)
 	}
 	lyrics = fixHeight(lyrics, layout.lyricHeight)
-	text := func(value string, style lipgloss.Style, width int) string {
-		return centerLine(style.Render(ansi.Truncate(value, max(1, width), "")), width)
-	}
-	list := p.list
-	list.height = layout.listHeight
-	playlist := renderBody(bodyView{kind: bodyList, title: "播放列表", titleNote: fmt.Sprintf("%d 首", len(list.items)), list: list}, sty, layout.listWidth, layout.listHeight+2)
+	list := renderTitledList(v.title, v.titleNote, v.list, sty, layout.listWidth, layout.listHeight+2)
 	if layout.coverWidth == 0 {
-		return fixHeight(strings.Join([]string{text(p.title+" - "+p.artist, sty.Title, s.width), lyrics, "", playlist}, "\n"), height)
+		return fixHeight(strings.Join([]string{lyrics, "", list}, "\n"), height)
 	}
-	art := p.art
+	left := padHeight(renderNowPlaying(v.nowPlaying, lyrics, layout, sty), height)
+	row := lipgloss.JoinHorizontal(lipgloss.Top, left, "      ", list)
+	return fixHeight(lipgloss.Place(s.width, height, lipgloss.Center, lipgloss.Center, row), height)
+}
+
+// renderNowPlaying 渲染左栏：封面（或终端图片占位符，均无时居中显示说明文字）、
+// 居中的曲名/艺术家/专辑，其下是歌词。
+func renderNowPlaying(np nowPlayingView, lyrics string, layout songsGeometry, sty styles) string {
+	art := np.art
 	if art == "" {
-		art = lipgloss.Place(layout.coverWidth, layout.coverHeight, lipgloss.Center, lipgloss.Center, sty.Faint.Render(ansi.Hardwrap(p.coverStatus, layout.coverWidth, true)))
+		art = lipgloss.Place(layout.coverWidth, layout.coverHeight, lipgloss.Center, lipgloss.Center,
+			sty.Faint.Render(ansi.Hardwrap(np.coverStatus, layout.coverWidth, true)))
 	}
 	art = lipgloss.PlaceHorizontal(layout.leftWidth, lipgloss.Center, art)
-	left := strings.Join([]string{art, "", text(p.title, sty.Title, layout.leftWidth), text(p.artist, sty.Muted, layout.leftWidth), text(p.album, sty.Faint, layout.leftWidth), "", lyrics}, "\n")
-	row := lipgloss.JoinHorizontal(lipgloss.Top, padHeight(left, height), "      ", playlist)
-	return fixHeight(lipgloss.Place(s.width, height, lipgloss.Center, lipgloss.Center, row), height)
+	text := func(value string, style lipgloss.Style) string {
+		return centerLine(style.Render(ansi.Truncate(value, max(1, layout.leftWidth), "")), layout.leftWidth)
+	}
+	return strings.Join([]string{art, "", text(np.title, sty.Title), text(np.artist, sty.Muted), text(np.album, sty.Faint), "", lyrics}, "\n")
 }
 
 // lyricStyle 按与当前句的距离 d（>=0）返回渐变样式：相邻句接近前景色，
@@ -790,7 +798,7 @@ func renderQueuePopup(p popupView, sty styles, width, height int) string {
 	return placeCentered(b.String(), sty, width, height)
 }
 
-// renderThemePicker 渲染主题选择弹窗，带字符阴影居中放置在整个屏幕上。
+// renderQualityPicker 渲染音质选择弹窗，带字符阴影居中放置在整个屏幕上。
 func renderQualityPicker(p qualityPickerView, sty styles, width, height int) string {
 	w := max(1, min(44, width-8))
 	hint := sty.Accent2.Render("enter") + sty.Faint.Render(" 应用  ") + sty.Accent2.Render("esc") + sty.Faint.Render(" 关闭")

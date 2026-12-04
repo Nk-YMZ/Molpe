@@ -179,7 +179,7 @@ func (m *Model) syncCover() tea.Cmd {
 		m.cover.loading, m.cover.failed = false, false
 		m.cover.errorText = ""
 	}
-	if m.page != pagePlaying {
+	if m.page != pageSongs {
 		return nil
 	}
 	m.refreshCoverArt()
@@ -200,7 +200,7 @@ func (m *Model) syncCover() tea.Cmd {
 }
 
 func (m *Model) refreshCoverArt() {
-	layout := playingLayout(m.width, m.playerHeight(), m.lyricLines)
+	layout := songsLayout(m.width, m.songsBodyHeight(), m.lyricLines)
 	if layout.coverWidth == 0 || m.cover.image == nil {
 		m.cover.art = ""
 		return
@@ -211,24 +211,4 @@ func (m *Model) refreshCoverArt() {
 	m.cover.width, m.cover.height = layout.coverWidth, layout.coverHeight
 	m.cover.background = m.theme.Colors.Background
 	m.cover.art = renderCoverImage(m.cover.image, layout.coverWidth, layout.coverHeight, m.theme.BackgroundColor())
-}
-
-func (m Model) playerHeight() int {
-	return max(1, m.height-chromeFixed-m.lyricGapBelow-m.playbackGapBelow)
-}
-
-func (m *Model) openPlayer() tea.Cmd {
-	if m.page != pagePlaying {
-		m.playerReturn = m.page
-		m.page = pagePlaying
-		m.syncPlayerList(m.st.Queue.Songs, true)
-	}
-	return m.syncCover()
-}
-
-func (m *Model) closePlayer() {
-	m.page = m.playerReturn
-	if m.page != pageSongs && m.page != pagePlaylists {
-		m.page = pagePlaylists
-	}
 }

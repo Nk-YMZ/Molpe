@@ -10,18 +10,16 @@ import (
 	"molpe/internal/netease"
 )
 
-// playlistsPage 是歌单列表页。
+// playlistsPage 是一级菜单：歌单列表。
 type playlistsPage struct {
-	list    listModel
-	data    []netease.Playlist
+	list    listModel[netease.Playlist]
 	loading bool
 	err     error
 }
 
-// songsPage 是歌单内歌曲页。
+// songsPage 是二级菜单：歌单内歌曲，左栏为在播曲目的封面与歌词。
 type songsPage struct {
-	list     listModel
-	data     []netease.Song
+	list     listModel[netease.Song]
 	playlist netease.Playlist
 	loading  bool
 	err      error

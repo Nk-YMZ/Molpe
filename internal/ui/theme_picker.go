@@ -16,9 +16,8 @@ const themePickerWidth = 32
 // themePicker 主题选择弹窗。打开时合并内置主题并重新扫描扩展主题目录，
 // 因此修改扩展主题文件后重新打开或再次选中即可生效。
 type themePicker struct {
-	open  bool
-	list  listModel
-	names []string // 主题名（与 list.items 一一对应）
+	open bool
+	list listModel[string]
 }
 
 // themePickerHeight 计算弹窗可见行数。
@@ -33,15 +32,9 @@ func (m *Model) openThemePicker() {
 		m.errNote = err.Error()
 		return
 	}
-	m.picker.names = names
 	m.picker.list.SetItems(names)
 	m.picker.list.SetHeight(themePickerHeight(m.height))
-	for i, n := range names {
-		if n == m.themeName {
-			m.picker.list.SetCursor(i)
-			break
-		}
-	}
+	m.picker.list.Select(func(n string) bool { return n == m.themeName })
 	// 选择弹窗与队列弹窗互斥。
 	m.popup.open = false
 	m.quality.open = false
@@ -65,12 +58,12 @@ func (m Model) updatePicker(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case key.Matches(msg, m.keys.Bottom):
 		m.picker.list.GoBottom()
 	case key.Matches(msg, m.keys.Enter):
-		i := m.picker.list.Selected()
+		name, ok := m.picker.list.Selected()
 		m.picker.open = false
-		if i < 0 || i >= len(m.picker.names) {
+		if !ok {
 			return m, nil
 		}
-		return m, m.applyTheme(m.picker.names[i])
+		return m, m.applyTheme(name)
 	}
 	return m, nil
 }

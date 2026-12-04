@@ -20,7 +20,8 @@ import (
 )
 
 func graphicsFixture() Model {
-	m := Model{page: pagePlaying, theme: DefaultTheme(), keys: defaultKeyMap(), width: 146, height: 41, lyricLines: 5, lyricGapBelow: 1, playbackGapBelow: 1}
+	m := Model{page: pageSongs, theme: DefaultTheme(), keys: defaultKeyMap(), width: 146, height: 41, lyricLines: 5, lyricGapBelow: 1, playbackGapBelow: 1}
+	m.songs.playlist = netease.Playlist{Name: "测试歌单"}
 	m.st.Playing = &ipc.Playing{Song: netease.Song{ID: 1, CoverURL: "https://example.test/cover"}}
 	m.cover.url = "https://example.test/cover"
 	m.cover.image = coverFixture()
@@ -149,12 +150,12 @@ func TestGraphicsLifecycle(t *testing.T) {
 	if cmd == nil || m.graphics.ready {
 		t.Fatal("传输后必须等待终端确认")
 	}
-	if m.buildViewState().player.art != "" {
+	if m.buildViewState().body.songs.nowPlaying.art != "" {
 		t.Fatal("原生图片确认前应显示加载提示，避免闪过色块")
 	}
 	next, _ = m.Update(graphicsReply(firstID, "OK"))
 	m = next.(Model)
-	if !m.graphics.ready || !strings.ContainsRune(m.buildViewState().player.art, kitty.Placeholder) {
+	if !m.graphics.ready || !strings.ContainsRune(m.buildViewState().body.songs.nowPlaying.art, kitty.Placeholder) {
 		t.Fatal("确认后应使用原生图片")
 	}
 	serial := m.graphics.serial
@@ -194,7 +195,7 @@ func TestGraphicsLifecycle(t *testing.T) {
 	}
 	next, _ = m.Update(qualityKey('b'))
 	m = next.(Model)
-	if m.page == pagePlaying || m.graphics.id != retainedID {
+	if m.page == pageSongs || m.graphics.id != retainedID {
 		t.Fatal("浏览页应隐藏占位符并保留可复用图片")
 	}
 	if strings.ContainsRune(renderRoot(m.buildViewState(), testStyles()), kitty.Placeholder) {
@@ -222,7 +223,7 @@ func TestGraphicsFallback(t *testing.T) {
 			}
 			next, _ := m.Update(msg)
 			m = next.(Model)
-			if m.graphics.id != 0 || m.graphics.ready || strings.ContainsRune(m.buildViewState().player.art, kitty.Placeholder) {
+			if m.graphics.id != 0 || m.graphics.ready || strings.ContainsRune(m.buildViewState().body.songs.nowPlaying.art, kitty.Placeholder) {
 				t.Fatal("失败应回退到色块")
 			}
 			next, _ = m.Update(graphicsReply(id, "OK"))
@@ -252,7 +253,7 @@ func TestGraphicsPlaceholderLayout(t *testing.T) {
 		}
 		cells += strings.Count(line, string(kitty.Placeholder))
 	}
-	if cells != m.graphics.width*m.graphics.height || !strings.Contains(frame, "封面下方歌词") || !strings.Contains(frame, "播放列表") {
+	if cells != m.graphics.width*m.graphics.height || !strings.Contains(frame, "封面下方歌词") || !strings.Contains(frame, "测试歌单") {
 		t.Fatal("原生图片布局缺失")
 	}
 	_ = m.quitGraphics()
