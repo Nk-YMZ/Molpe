@@ -1,5 +1,5 @@
 // 弹窗的渲染：各快照类型实现 render（见 popup.go 的 popupSnapshot），壳的 renderRoot
-// 只调 render、不区分是哪个弹窗；公共外框（标题、分隔线、边框、阴影、居中）由 popupFrame
+// 只调 render、不区分是哪个弹窗；公共外框（标题、分隔线、边框、居中）由 popupFrame
 // 统一完成。列表类弹窗（主题、音质）共用 listPopupView。
 
 package ui
@@ -11,7 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// popupFrame 弹窗的公共外框：标题、分隔线与正文各行，装入主题边框、附字符阴影后
+// popupFrame 弹窗的公共外框：标题、分隔线与正文各行，装入主题边框后
 // 居中放置在 width×height 的区域内；inner 为内容宽度（分隔线长度）。body 是已着色的文本行。
 func popupFrame(title string, inner int, body []string, sty styles, width, height int) string {
 	lines := []string{
@@ -101,30 +101,11 @@ func (v listPopupView) render(sty styles, width, height int) string {
 	return popupFrame(v.title, inner, body, sty, width, height)
 }
 
-// placeCentered 将内容装入主题边框，附字符阴影后居中放置在屏幕上。
+// placeCentered 将内容装入主题边框后居中放置在屏幕上。
 func placeCentered(content string, sty styles, width, height int) string {
 	box := lipgloss.NewStyle().Padding(0, 2)
 	if !sty.noBorder {
 		box = box.Border(sty.border).BorderForeground(sty.borderColor)
 	}
-	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, addShadow(box.Render(content), sty, width, height))
-}
-
-// addShadow 在内容块的右侧与底部各加一格微光字符阴影（░），
-// 在纯黑背景上形成浮起的空间感；空间不足时放弃阴影。
-func addShadow(s string, sty styles, width, height int) string {
-	lines := strings.Split(s, "\n")
-	w := 0
-	for _, l := range lines {
-		w = max(w, ansi.StringWidth(l))
-	}
-	if w == 0 || w+2 > width || len(lines)+1 > height {
-		return s
-	}
-	shadow := sty.Faint.Render("░")
-	for i, l := range lines {
-		lines[i] = l + strings.Repeat(" ", w-ansi.StringWidth(l)) + shadow
-	}
-	bottom := strings.Repeat(" ", 2) + sty.Faint.Render(strings.Repeat("░", max(0, w-1)))
-	return strings.Join(append(lines, bottom), "\n")
+	return lipgloss.Place(width, height, lipgloss.Center, lipgloss.Center, box.Render(content))
 }

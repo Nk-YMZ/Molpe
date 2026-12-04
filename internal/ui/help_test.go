@@ -36,10 +36,11 @@ func TestHelpPopup(t *testing.T) {
 		t.Fatal("队列弹窗打开时按 ? 应切到帮助弹窗")
 	}
 
-	small := Model{keys: defaultKeyMap(), stack: []screen{&loginScreen{}}, width: 80, height: 20}
+	// 矮窗口下每栏限高、可滚动，G 到底且不滚过头（最长一栏 8 行，可见 6 行）。
+	small := Model{keys: defaultKeyMap(), stack: []screen{&loginScreen{}}, width: 80, height: 12}
 	small.handleKey(qualityKey('?'))
 	small.handleKey(qualityKey('G'))
-	if small.helpPopup.offset != len(small.helpPopup.rows)-small.helpPopup.height {
-		t.Fatalf("G 应滚到底: offset=%d rows=%d height=%d", small.helpPopup.offset, len(small.helpPopup.rows), small.helpPopup.height)
+	if small.helpPopup.offset != small.helpPopup.rows()-small.helpPopup.height {
+		t.Fatalf("G 应滚到底: offset=%d rows=%d height=%d", small.helpPopup.offset, small.helpPopup.rows(), small.helpPopup.height)
 	}
 }

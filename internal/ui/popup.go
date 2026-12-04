@@ -38,7 +38,7 @@ type popupBase struct{ opened bool }
 func (p *popupBase) isOpen() bool   { return p.opened }
 func (p *popupBase) setOpen(v bool) { p.opened = v }
 
-// popupSnapshot 是弹窗的纯数据快照；render 把它画成整屏内容（含边框、阴影与居中），
+// popupSnapshot 是弹窗的纯数据快照；render 把它画成整屏内容（含边框与居中），
 // 占满 width×height。由各弹窗的 snapshot 产出，壳的 renderRoot 只调 render、不区分弹窗。
 type popupSnapshot interface {
 	render(sty styles, width, height int) string

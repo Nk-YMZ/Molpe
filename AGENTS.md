@@ -30,7 +30,7 @@ Linux 终端里的网易云音乐 TUI 播放器；macOS 的适配独立进行（
 | `internal/netease/` | 网易云接口：EAPI 加解密、会话、登录、歌单、歌词、播放地址 |
 | `internal/mpris/` | MPRIS2 D-Bus 服务 |
 | `internal/config/` | XDG 目录与 `config.json` |
-| `internal/ui/` | TUI：壳（`ui.go`：连接、共享播放状态、弹窗、页面栈）、各页面（各配一个 `*_view.go` 渲染）、主题、列表控件、封面与终端图片 |
+| `internal/ui/` | TUI：壳（`ui.go`：连接、共享播放状态、页面栈）、按键表（`keys.go`）、弹窗管线（`popup.go`）、各页面与弹窗（各配一个 `*_view.go` 渲染）、主题、列表控件、封面与终端图片 |
 
 依赖方向：`server` 聚合全部后端模块；歌曲、歌单、队列状态等数据类型定义在 `netease`/`queue`，
 由 `ipc` 与 `ui` 共用；`ui` 不接触 `player`/`mpris`，除下载封面外不访问网络。
@@ -110,14 +110,19 @@ Linux 终端里的网易云音乐 TUI 播放器；macOS 的适配独立进行（
 
 ## 界面约定
 
-- 纯键盘操作，默认纯黑背景，按键绑定集中在 `internal/ui/ui.go` 的 `defaultKeyMap`。布局由代码固定，
-  歌词行数、区块间距等数值在 config.json。
+- 纯键盘操作，默认纯黑背景，按键只在 `internal/ui/keys.go` 定义一次（`defaultKeyMap`），底部帮助行
+  `helpLine` 与 `?` 弹窗的登记表 `helpGroups` 都引用它。布局由代码固定，歌词行数、区块间距等数值在 config.json。
 - 基于 Bubble Tea v2（导入路径 `charm.land/...`，`View()` 返回 `tea.View`，按键消息 `tea.KeyPressMsg`），与 v1 差异大。
 - 分层：壳 `ui.go` 持有连接、共享的播放状态与定时器、封面、弹窗、全局按键与页面栈（进下一级 `push`、返回 `pop`）；
-  每个页面一个文件（`playlists.go`/`songs.go`/`login.go`）实现 `screen` 接口，只管自己的数据、按键、正文与帮助行。
+  每个页面一个文件（`playlists.go`/`songs.go`/`login.go`）实现 `screen` 接口，只管自己的数据、按键与正文。
   交互层不得使用 lipgloss，`View()` 前收敛为纯数据快照 `viewState`；渲染层（`theme.go` 与各 `*_view.go`）
   是唯一 import lipgloss 的地方，`renderXxx` 均为纯函数。新增页面的路径固定：页面文件 + 对应 `*_view.go`，
   在父页面的按键处理里 `push`。
+- 弹窗走 `popup.go` 的 `popup` 接口：各弹窗只管打开前的准备、自己的按键、可见高度与快照；开关、互斥、
+  `esc`/`b` 关闭与分发由壳统一处理，`popups()` 是登记处，触发键再按即关。弹窗只拦自己的键，其余照常走
+  全局键，页面键在弹窗打开时不响应。渲染上外框 `popupFrame` 共用，列表类弹窗共用 `listPopupView`，
+  其余各写一个正文 `render`；弹窗居中于帮助行以上，底部帮助行在任何页面、任何弹窗下都是同一行，
+  不按宽度裁剪。新增弹窗的路径固定：实现接口的文件 + 对应 `*_view.go`，`popups()` 登记。
 - 主题只开放配色、符号与弹窗边框样式，不能改布局、尺寸与动效。配色按 faint < muted < foreground 分级，
   accent / accent2 两个强调色小剂量使用，error 只用于错误。自定义主题与默认值逐字段合并，损坏时回退并提示。
 - 封面与终端图片（Kitty 协商、色块回退、`MOLPE_COVER_MODE`）在前端表示层，见 `internal/ui/cover.go`、`graphics.go`。

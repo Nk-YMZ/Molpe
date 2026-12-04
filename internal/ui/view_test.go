@@ -213,22 +213,3 @@ func TestRenderContentAnchorsBottom(t *testing.T) {
 		t.Errorf("分隔线应为整宽 80: 宽 %d: %q", w, lines[1])
 	}
 }
-
-func TestAddShadow(t *testing.T) {
-	sty := testStyles()
-	out := strip(addShadow("abc\nab", sty, 80, 24))
-	lines := strings.Split(out, "\n")
-	if len(lines) != 3 {
-		t.Fatalf("阴影应增加一行: %d", len(lines))
-	}
-	if !strings.HasSuffix(lines[0], "░") || !strings.HasSuffix(lines[1], "░") {
-		t.Errorf("右侧应有阴影列: %q / %q", lines[0], lines[1])
-	}
-	if !strings.Contains(lines[2], "░") {
-		t.Errorf("底部应有阴影行: %q", lines[2])
-	}
-	// 空间不足时放弃阴影。
-	if got := addShadow("abc", sty, 4, 1); got != "abc" {
-		t.Errorf("空间不足时不应加阴影: %q", got)
-	}
-}
