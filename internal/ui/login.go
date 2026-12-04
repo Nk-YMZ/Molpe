@@ -44,6 +44,7 @@ func qrChanged(prev, cur *ipc.QRStatus) bool {
 	return prev.URL != cur.URL || prev.Code != cur.Code
 }
 
+// update 处理本页自己的消息：二维码字符画渲染结果与帧动画定时器。
 func (s *loginScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case qrArtMsg:
@@ -70,6 +71,7 @@ func (s *loginScreen) stateApplied(m *Model, prev, cur ipc.State) tea.Cmd {
 	return s.applyQR(m, cur.QR)
 }
 
+// applyQR 按后端的二维码会话更新状态文案；二维码内容变化时异步重新渲染字符画。
 func (s *loginScreen) applyQR(m *Model, qr *ipc.QRStatus) tea.Cmd {
 	if qr == nil {
 		s.art, s.renderedURL, s.status = "", "", "正在获取二维码…"
@@ -106,7 +108,7 @@ func (s *loginScreen) scheduleTick(m *Model) tea.Cmd {
 	return tea.Tick(loginFrameInterval, func(time.Time) tea.Msg { return loginTickMsg{} })
 }
 
-func (s *loginScreen) reload(*Model) tea.Cmd { return nil }
+func (s *loginScreen) reload(*Model) tea.Cmd { return nil } // 登录页没有可重拉的数据
 
 func (s *loginScreen) body(*Model) bodyView {
 	return bodyView{kind: bodyLogin, login: loginView{art: s.art, status: s.status, frame: s.frame}}

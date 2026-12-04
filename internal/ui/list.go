@@ -18,8 +18,10 @@ func (l *listModel[T]) SetItems(items []T) {
 	l.offset = 0
 }
 
+// Items 返回条目切片本身（不做拷贝）：点歌时把整份歌单交给后端。
 func (l *listModel[T]) Items() []T { return l.items }
 
+// SetHeight 设置可见行数（<=0 表示不限制），光标保持在可见范围内。
 func (l *listModel[T]) SetHeight(h int) {
 	l.height = h
 	l.clamp()
@@ -35,12 +37,14 @@ func (l listModel[T]) Selected() (item T, ok bool) {
 
 func (l listModel[T]) Len() int { return len(l.items) }
 
+// Move
 // Move 将光标移动 delta 行（可为负），并保证光标在可见范围内。
 func (l *listModel[T]) Move(delta int) {
 	l.cursor += delta
 	l.clamp()
 }
 
+// GoTop / GoBottom 光标跳到开头 / 末尾。
 func (l *listModel[T]) GoTop() {
 	l.cursor = 0
 	l.clamp()
@@ -77,6 +81,7 @@ func (l listModel[T]) snapshot(convert func(i int, item T) listItemView) listVie
 	return listView{items: items, cursor: l.cursor, offset: l.offset, height: l.height}
 }
 
+// clamp 把光标收拢到条目范围内，并调整滚动窗口使光标可见。
 func (l *listModel[T]) clamp() {
 	if n := len(l.items); n == 0 {
 		l.cursor, l.offset = 0, 0

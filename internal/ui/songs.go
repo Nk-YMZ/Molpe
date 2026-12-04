@@ -48,10 +48,12 @@ func (s *songsScreen) load(m *Model) tea.Cmd {
 	return fetchSongsCmd(m.srv, s.playlist.ID)
 }
 
+// resize 按当前窗口与歌词行数排出列表可见行数（宽屏为右栏高度，窄屏为歌词下方的剩余高度）。
 func (s *songsScreen) resize(m *Model) {
 	s.list.SetHeight(songsLayout(m.width, m.bodyHeight(true), m.lyricLines).listHeight)
 }
 
+// update 处理本页自己的消息：窗口尺寸、页面按键、拉取结果与重试定时器。
 func (s *songsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -79,6 +81,7 @@ func (s *songsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
+// handleKey 处理页面专属按键（全局按键已在壳里处理）：移动光标、返回、回车播放、n 加入下一首播放。
 func (s *songsScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case key.Matches(msg, m.keys.Up):

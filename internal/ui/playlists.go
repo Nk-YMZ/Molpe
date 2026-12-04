@@ -44,6 +44,7 @@ func (s *playlistsScreen) load(m *Model) tea.Cmd {
 	return fetchPlaylistsCmd(m.srv)
 }
 
+// update 处理本页自己的消息：窗口尺寸、页面按键、拉取结果与重试定时器。
 func (s *playlistsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -67,6 +68,7 @@ func (s *playlistsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
+// handleKey 处理页面专属按键（全局按键已在壳里处理）：移动光标，回车进入歌单。
 func (s *playlistsScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	switch {
 	case key.Matches(msg, m.keys.Up):
@@ -89,7 +91,7 @@ func (s *playlistsScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	return nil
 }
 
-func (s *playlistsScreen) stateApplied(*Model, ipc.State, ipc.State) tea.Cmd { return nil }
+func (s *playlistsScreen) stateApplied(*Model, ipc.State, ipc.State) tea.Cmd { return nil } // 歌单列表不随播放状态变化
 
 // follow 把光标移到当前队列歌单上：直接进入二级菜单（冷启动恢复）后按 b 返回时，
 // 落在刚才那个歌单。
