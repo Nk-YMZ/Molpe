@@ -99,7 +99,7 @@ type viewState struct {
 // 底部帮助行在任何状态下都是同一行。窗口高度未知（为 0）时弹窗至少占一行。
 func renderRoot(s viewState, sty styles) string {
 	if s.popup != nil {
-		return s.popup.render(sty, s.width, max(1, s.height-1)) + "\n" + renderHint(s.helpBindings, sty)
+		return s.popup.render(sty, s.width, max(1, s.height-1)) + "\n" + renderHint(s.helpBindings, s.width, sty)
 	}
 	return renderContent(s, sty)
 }
@@ -135,7 +135,7 @@ func renderContent(s viewState, sty styles) string {
 		blocks = append(blocks, "")
 	}
 	// 帮助行单独拼接：它按设计不随宽度裁剪，也不参与正文块的对齐补白。
-	return lipgloss.JoinVertical(lipgloss.Left, blocks...) + "\n" + renderHint(s.helpBindings, sty)
+	return lipgloss.JoinVertical(lipgloss.Left, blocks...) + "\n" + renderHint(s.helpBindings, s.width, sty)
 }
 
 // fixHeight 将内容钳制为固定行数：超出截断，不足补空行。
@@ -335,13 +335,13 @@ func lyricStyle(sty styles, d, maxD int) lipgloss.Style {
 	return sty.lyricRamp[(d-1)*(len(sty.lyricRamp)-1)/(maxD-1)]
 }
 
-// renderHint 渲染底部帮助行：按键名用副强调色、说明用微光色。内容由壳层固定给出，
-// 不按宽度裁剪——过宽由终端自行处理。
-func renderHint(bindings []key.Binding, sty styles) string {
+// renderHint 渲染底部帮助行：按键名用副强调色、说明用微光色，整行右对齐到 width 列。
+// 内容由壳层固定给出，不按宽度裁剪——过宽由终端自行处理。
+func renderHint(bindings []key.Binding, width int, sty styles) string {
 	parts := make([]string, 0, len(bindings))
 	for _, b := range bindings {
 		h := b.Help()
 		parts = append(parts, sty.Accent2.Render(h.Key)+" "+sty.Faint.Render(h.Desc))
 	}
-	return strings.Join(parts, "  ")
+	return padLeft(strings.Join(parts, "  "), width)
 }

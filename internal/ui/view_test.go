@@ -164,12 +164,12 @@ func TestRenderProgressNarrow(t *testing.T) {
 	}
 }
 
-// 底部帮助行由壳层固定：任何页面都是同一行，顺序为 上一首/下一首、下一首播放、音量、后台、退出、帮助。
+// 底部帮助行由壳层固定、右对齐到窗口右缘：顺序为 上一首/下一首、下一首播放、音量、后台、退出、帮助。
 func TestRenderHint(t *testing.T) {
 	m := Model{keys: defaultKeyMap(), stack: []screen{&songsScreen{}}}
-	out := strip(renderHint(m.buildViewState().helpBindings, testStyles()))
-	if want := "[ ] 上一首/下一首  n 下一首播放  +/- 音量  Q 后台  q 退出  ? 帮助"; out != want {
-		t.Fatalf("帮助行不符:\n got %q\nwant %q", out, want)
+	out := strip(renderHint(m.buildViewState().helpBindings, 80, testStyles()))
+	if want := "[ ] 上一首/下一首  n 下一首播放  +/- 音量  Q 后台  q 退出  ? 帮助"; !strings.HasSuffix(out, want) || ansi.StringWidth(out) != 80 {
+		t.Fatalf("帮助行应右对齐到 80 列:\n got %q", out)
 	}
 }
 
