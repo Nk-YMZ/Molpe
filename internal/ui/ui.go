@@ -168,12 +168,12 @@ type Model struct {
 	sty       styles
 	keys      keyMap
 
-	stack    []screen      // 页面栈：栈底为入口页面，进下一级 push、返回 pop
-	popup    queuePopup    // 播放队列弹窗
-	picker   themePicker   // 主题选择弹窗
-	quality  qualityPicker // 音质选择弹窗
-	cover    coverModel
-	graphics graphicsModel
+	stack         []screen      // 页面栈：栈底为入口页面，进下一级 push、返回 pop
+	queuePopup    queuePopup    // 播放队列弹窗（开关与分发经 popup 接口，见 popup.go）
+	themePicker   themePicker   // 主题选择弹窗
+	qualityPicker qualityPicker // 音质选择弹窗
+	cover         coverModel
+	graphics      graphicsModel
 
 	st        ipc.State // 最新服务端状态快照
 	stAt      time.Time // 快照接收时刻（播放位置本地外推的基准）
@@ -272,15 +272,8 @@ func (m *Model) handle(msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
-		if m.popup.open {
-			m.popup.height = max(5, min(queuePopupMaxRows, m.height-6))
-			m.popup.ensureVisible()
-		}
-		if m.picker.open {
-			m.picker.list.SetHeight(themePickerHeight(m.height))
-		}
-		if m.quality.open {
-			m.quality.list.SetHeight(qualityPickerHeight(m.height))
+		if p := m.openPopup(); p != nil {
+			p.resize(m)
 		}
 		return m.broadcast(msg)
 	case tea.KeyPressMsg:
@@ -432,31 +425,28 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 	}
 	cmds = append(cmds, m.resetLyricTick(), m.current().stateApplied(m, prev, st))
 
-	// 队列弹窗随状态刷新；播放停止时关闭。
-	if m.popup.open {
-		if st.Playing == nil {
-			m.popup.open = false
-		} else {
-			m.buildQueueRows()
-			m.popup.normalizeCursor(1)
-			m.popup.ensureVisible()
-		}
+	// 队列弹窗随状态重建行；播放停止时自行关闭。其余弹窗不随状态变化。
+	if p, ok := m.openPopup().(stateAware); ok {
+		p.stateApplied(m, st)
 	}
 	return tea.Batch(cmds...)
 }
 
-// handleKey 处理按键：弹窗优先，其次是任何页面都生效的全局键，最后交给当前页面。
+// handleKey 处理按键：退出键在任何状态都生效；弹窗打开时 esc/b 关闭、弹窗自己的键
+// 优先，其余键照常落到全局键；然后是任何页面都生效的全局键与入口页面之外的播放键；
+// 页面键只在没有弹窗时交给当前页面（弹窗盖在页面上，页面的点歌等操作不应被误触）。
 func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
-	switch {
-	case m.quality.open:
-		return m.updateQualityPicker(msg)
-	case m.picker.open:
-		return m.updatePicker(msg)
-	case m.popup.open:
-		return m.updatePopup(msg)
-	}
 	if cmd, ok := m.quitKey(msg); ok {
 		return cmd
+	}
+	if p := m.openPopup(); p != nil {
+		if key.Matches(msg, m.keys.Back) {
+			m.closePopups()
+			return nil
+		}
+		if cmd, handled := p.handleKey(m, msg); handled {
+			return cmd
+		}
 	}
 	// 全局刷新（自救）：任何页面可用，强制前后端重新对齐所有状态，不影响当前播放与队列。
 	if key.Matches(msg, m.keys.Refresh) {
@@ -466,7 +456,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		if !m.st.QualitySelection {
 			return m.setNote("后端版本较旧，请按 q 完全退出并重新打开 Molpe", true)
 		}
-		m.openQualityPicker()
+		m.togglePopup(&m.qualityPicker)
 		return nil
 	}
 	if key.Matches(msg, m.keys.Toggle) && m.st.Playing != nil {
@@ -480,7 +470,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 			if m.st.Playing == nil {
 				return m.setNote("当前没有正在播放的曲目", false)
 			}
-			m.openQueuePopup()
+			m.togglePopup(&m.queuePopup)
 			return nil
 		case key.Matches(msg, m.keys.Next):
 			_ = m.srv.Send(ipc.TNext, nil)
@@ -492,7 +482,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 			_ = m.srv.Send(ipc.TCycleMode, nil)
 			return nil
 		case key.Matches(msg, m.keys.Theme):
-			m.openThemePicker()
+			m.togglePopup(&m.themePicker)
 			return nil
 		case key.Matches(msg, m.keys.VolumeUp):
 			_ = m.srv.Send(ipc.TVolumeDelta, ipc.VolumeCmd{Delta: m.volumeStep})
@@ -507,6 +497,9 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 			_ = m.srv.Send(ipc.TSeek, ipc.SeekCmd{OffsetMs: int64(m.seekStep) * 1000})
 			return nil
 		}
+	}
+	if m.openPopup() != nil {
+		return nil
 	}
 	return m.current().update(m, msg)
 }
@@ -604,38 +597,8 @@ func (m *Model) buildViewState() viewState {
 	}
 	s.status = m.statusState()
 
-	if m.popup.open {
-		s.popup = m.popupState()
-	}
-	if m.picker.open {
-		lv := m.picker.list.snapshot(func(_ int, name string) listItemView { return listItemView{primary: name} })
-		s.picker = &lv
-	}
-	if m.quality.open {
-		l := m.quality.list
-		actual := "播放后显示实际音质"
-		if m.st.Loading {
-			actual = "正在加载所选音质…"
-		}
-		details := ""
-		// 实际音质以接口等级为准；解码参数仅作展示，供人工核对。
-		if p := m.st.Playing; p != nil && !m.st.Loading && p.Level != "" {
-			actual = "当前歌曲实际音质：" + qualityLabel(p.Level)
-			if p.SampleRate > 0 {
-				details = fmt.Sprintf("解码 %s · %g kHz · %s", p.Codec, float64(p.SampleRate)/1000, p.SampleFormat)
-			}
-		}
-		s.quality = &qualityPickerView{
-			list: l.snapshot(func(_ int, level string) listItemView {
-				it := listItemView{primary: qualityLabel(level)}
-				if level == m.st.Quality {
-					it.right = "当前偏好"
-				}
-				return it
-			}),
-			actual:  actual,
-			details: details,
-		}
+	if p := m.openPopup(); p != nil {
+		s.popup = p.snapshot(m)
 	}
 	return s
 }
@@ -693,23 +656,6 @@ func (m Model) queuePosition() (pos, total int, ok bool) {
 		}
 	}
 	return 0, len(m.st.Queue.Songs), false
-}
-
-// popupState 将队列弹窗行拍平为纯数据快照。
-func (m Model) popupState() *popupView {
-	pv := &popupView{cursor: m.popup.cursor, offset: m.popup.offset, height: m.popup.height}
-	for _, r := range m.popup.rows {
-		if r.kind == rowHeader {
-			pv.rows = append(pv.rows, popupRowView{header: true, title: r.title})
-			continue
-		}
-		pv.rows = append(pv.rows, popupRowView{
-			text:    r.song.Name + " - " + r.song.Artists,
-			current: r.kind == rowCurrent,
-			dim:     r.kind == rowHistory || r.kind == rowUpcoming,
-		})
-	}
-	return pv
 }
 
 func modeLabel(mode queue.Mode) string {

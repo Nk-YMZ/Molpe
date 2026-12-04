@@ -90,25 +90,17 @@ type viewState struct {
 	progress progressView
 	status   statusView
 
-	popup   *popupView         // 队列弹窗，nil 表示关闭
-	picker  *listView          // 主题选择弹窗，nil 表示关闭
-	quality *qualityPickerView // 音质选择弹窗，nil 表示关闭
+	popup popupSnapshot // 打开中的弹窗快照，nil 表示无；renderRoot 直接调其 render
 
 	helpBindings []key.Binding
 }
 
 // renderRoot 渲染整屏内容；弹窗打开时正文被弹窗替换。
 func renderRoot(s viewState, sty styles) string {
-	content := renderContent(s, sty)
-	switch {
-	case s.quality != nil:
-		content = renderQualityPicker(*s.quality, sty, s.width, s.height)
-	case s.popup != nil:
-		content = renderQueuePopup(*s.popup, sty, s.width, s.height)
-	case s.picker != nil:
-		content = renderThemePicker(*s.picker, sty, s.width, s.height)
+	if s.popup != nil {
+		return s.popup.render(sty, s.width, s.height)
 	}
-	return content
+	return renderContent(s, sty)
 }
 
 func renderContent(s viewState, sty styles) string {

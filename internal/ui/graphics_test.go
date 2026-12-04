@@ -182,7 +182,7 @@ func TestGraphicsLifecycle(t *testing.T) {
 	retainedID := m.graphics.id
 	next, _ = m.Update(qualityKey('t'))
 	m = next.(Model)
-	if !m.picker.open || m.graphics.id != retainedID || !m.graphics.ready {
+	if !m.themePicker.isOpen() || m.graphics.id != retainedID || !m.graphics.ready {
 		t.Fatal("弹窗应保留虚拟图片供关闭后复用")
 	}
 	if strings.ContainsRune(renderRoot(m.buildViewState(), testStyles()), kitty.Placeholder) {

@@ -1,4 +1,5 @@
 // 播放队列弹窗：历史记录 / 正在播放 / 下一首播放 / 歌单后续四个分区，可滚动与删除。
+// 行数据由后端状态快照重建，因此实现 stateAware：每次状态推送后重建，播放停止时关闭。
 
 package ui
 
@@ -39,11 +40,43 @@ type queueRow struct {
 // queuePopup 播放队列弹窗。布局自上而下为：历史记录（越早越靠上）、
 // 当前曲目（打开时锚定在窗口中央）、“下一首播放”队列、歌单后续。
 type queuePopup struct {
-	open   bool
+	popupBase
 	rows   []queueRow
 	cursor int // 光标所在行（rows 下标）
 	offset int // 可见窗口在 rows 中的起始下标
 	height int // 可见行数
+}
+
+// open 按窗口算可见高度，重建行并把光标定位到当前曲目、尽量居中显示。
+func (p *queuePopup) open(m *Model) bool {
+	p.height = p.visibleHeight(m.height)
+	p.rebuild(m)
+	p.cursor = max(0, p.currentRow())
+	maxOff := max(0, len(p.rows)-p.height)
+	p.offset = min(max(0, p.cursor-p.height/2), maxOff)
+	return true
+}
+
+func (p *queuePopup) visibleHeight(screenHeight int) int {
+	return max(5, min(queuePopupMaxRows, screenHeight-6))
+}
+
+// resize 重算可见高度并保证光标可见。
+func (p *queuePopup) resize(m *Model) {
+	p.height = p.visibleHeight(m.height)
+	p.ensureVisible()
+}
+
+// stateApplied 后端状态推送后重建弹窗行，光标就近校正（删除后落在原位的下一行）；
+// 播放停止（无当前曲目）时关闭。
+func (p *queuePopup) stateApplied(m *Model, st ipc.State) {
+	if st.Playing == nil {
+		p.setOpen(false)
+		return
+	}
+	p.rebuild(m)
+	p.normalizeCursor(1)
+	p.ensureVisible()
 }
 
 // currentRow 返回当前曲目行在 rows 中的下标，不存在时为 -1。
@@ -106,22 +139,9 @@ func (p *queuePopup) ensureVisible() {
 	}
 }
 
-// openQueuePopup 打开播放队列弹窗，光标定位到当前曲目并尽量居中显示。
-func (m *Model) openQueuePopup() {
-	m.quality.open = false
-	p := &m.popup
-	p.height = max(5, min(queuePopupMaxRows, m.height-6))
-	m.buildQueueRows()
-	p.cursor = max(0, p.currentRow())
-	maxOff := max(0, len(p.rows)-p.height)
-	p.offset = min(max(0, p.cursor-p.height/2), maxOff)
-	p.open = true
-}
-
-// buildQueueRows 从服务端状态快照重建弹窗行，按区域分节：历史记录 /
+// rebuild 从服务端状态快照重建弹窗行，按区域分节：历史记录 /
 // 正在播放 / 下一首播放 / 歌单后续。空区域不显示标题。
-func (m *Model) buildQueueRows() {
-	p := &m.popup
+func (p *queuePopup) rebuild(m *Model) {
 	p.rows = p.rows[:0]
 	header := func(title string) {
 		p.rows = append(p.rows, queueRow{kind: rowHeader, title: title})
@@ -165,47 +185,26 @@ func (m *Model) buildQueueRows() {
 	}
 }
 
-// upcomingSongs 返回歌单中当前曲之后的歌曲及其在歌单中的起始下标；
-// 当前曲不在歌单中或已是歌单末尾时 songs 为空。
-func upcomingSongs(st ipc.State) (base int, songs []netease.Song) {
-	if st.Playing == nil {
-		return 0, nil
-	}
-	for i, s := range st.Queue.Songs {
-		if s.ID == st.Playing.Song.ID {
-			if i+1 >= len(st.Queue.Songs) {
-				return 0, nil
-			}
-			return i + 1, st.Queue.Songs[i+1:]
-		}
-	}
-	return 0, nil
-}
-
-// updatePopup 处理弹窗打开时的按键。
-func (m *Model) updatePopup(msg tea.KeyPressMsg) tea.Cmd {
-	p := &m.popup
-	if cmd, ok := m.quitKey(msg); ok {
-		return cmd
-	}
+// handleKey 处理弹窗自己的按键：移动光标、删除光标所在的曲目。
+// 关闭（l/esc/b）与退出键由壳统一处理，其余键交还给壳按全局键处理。
+func (p *queuePopup) handleKey(m *Model, msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	switch {
-	case key.Matches(msg, m.keys.Queue), key.Matches(msg, m.keys.Back):
-		p.open = false
 	case key.Matches(msg, m.keys.Up):
 		p.moveCursor(-1)
 	case key.Matches(msg, m.keys.Down):
 		p.moveCursor(1)
 	case key.Matches(msg, m.keys.Delete):
-		m.deletePopupRow()
+		p.deleteRow(m)
+	default:
+		return nil, false
 	}
-	return nil
+	return nil, true
 }
 
-// deletePopupRow 删除光标选中的曲目（通知后端执行）：历史/下一首队列/
+// deleteRow 删除光标选中的曲目（通知后端执行）：历史/下一首队列/
 // 歌单后续仅从对应队列移除；删除当前曲目则自动跳转下一首。
-// 删除结果由后端推送的状态快照驱动刷新，光标由 applyState 就近校正。
-func (m *Model) deletePopupRow() {
-	p := &m.popup
+// 删除结果由后端推送的状态快照驱动重建，光标由 stateApplied 就近校正。
+func (p *queuePopup) deleteRow(m *Model) {
 	if len(p.rows) == 0 {
 		return
 	}
@@ -224,4 +223,38 @@ func (m *Model) deletePopupRow() {
 		return
 	}
 	_ = m.srv.Send(ipc.TRemove, ipc.RemoveCmd{Section: section, Index: row.index})
+}
+
+// snapshot 把全部行拍平为纯数据快照，并带上滚动窗口。
+func (p *queuePopup) snapshot(*Model) popupSnapshot {
+	v := queuePopupView{cursor: p.cursor, offset: p.offset, height: p.height}
+	for _, r := range p.rows {
+		if r.kind == rowHeader {
+			v.rows = append(v.rows, queueRowView{header: true, title: r.title})
+			continue
+		}
+		v.rows = append(v.rows, queueRowView{
+			text:    r.song.Name + " - " + r.song.Artists,
+			current: r.kind == rowCurrent,
+			dim:     r.kind == rowHistory || r.kind == rowUpcoming,
+		})
+	}
+	return v
+}
+
+// upcomingSongs 返回歌单中当前曲之后的歌曲及其在歌单中的起始下标；
+// 当前曲不在歌单中或已是歌单末尾时 songs 为空。
+func upcomingSongs(st ipc.State) (base int, songs []netease.Song) {
+	if st.Playing == nil {
+		return 0, nil
+	}
+	for i, s := range st.Queue.Songs {
+		if s.ID == st.Playing.Song.ID {
+			if i+1 >= len(st.Queue.Songs) {
+				return 0, nil
+			}
+			return i + 1, st.Queue.Songs[i+1:]
+		}
+	}
+	return 0, nil
 }

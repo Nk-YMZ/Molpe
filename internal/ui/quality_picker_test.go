@@ -47,12 +47,12 @@ func TestQualityKeys(t *testing.T) {
 	defer client.Close()
 	m := Model{srv: client, st: state, keys: defaultKeyMap(), width: 80, height: 30, stack: []screen{&loginScreen{}}}
 	m.handleKey(qualityKey('a'))
-	if !m.quality.open || m.quality.list.cursor != 4 {
+	if !m.qualityPicker.isOpen() || m.qualityPicker.list.cursor != 4 {
 		t.Fatal("a 应打开音质弹窗，并定位到当前偏好")
 	}
 	m.handleKey(qualityKey(tea.KeyUp))
 	m.handleKey(qualityKey(tea.KeyEnter))
-	if m.quality.open {
+	if m.qualityPicker.isOpen() {
 		t.Fatal("确认后应关闭弹窗")
 	}
 	select {
@@ -68,23 +68,22 @@ func TestQualityKeys(t *testing.T) {
 
 func TestQualityCancel(t *testing.T) {
 	m := Model{stack: []screen{checkingScreen{}}, st: ipc.State{Quality: "hires", QualitySelection: true}, keys: defaultKeyMap(), height: 30}
-	m.openQualityPicker()
+	m.togglePopup(&m.qualityPicker)
 	m.handleKey(qualityKey(tea.KeyEscape))
-	if m.quality.open || m.st.Quality != "hires" {
+	if m.qualityPicker.isOpen() || m.st.Quality != "hires" {
 		t.Fatal("取消应保持原音质")
 	}
 	m.st.QualitySelection = false
 	m.handleKey(qualityKey('a'))
-	if m.quality.open || !strings.Contains(m.note, "后端版本较旧") {
+	if m.qualityPicker.isOpen() || !strings.Contains(m.note, "后端版本较旧") {
 		t.Fatal("连接旧后端时应提示重启，避免静默忽略选择")
 	}
 }
 
 func TestQualityRender(t *testing.T) {
 	m := Model{stack: []screen{checkingScreen{}}, st: ipc.State{Quality: "hires", Playing: &ipc.Playing{Level: "lossless"}}, keys: defaultKeyMap(), width: 40, height: 14}
-	m.openQualityPicker()
-	view := m.buildViewState().quality
-	out := strip(renderQualityPicker(*view, testStyles(), m.width, m.height))
+	m.togglePopup(&m.qualityPicker)
+	out := strip(m.buildViewState().popup.render(testStyles(), m.width, m.height))
 	for _, text := range []string{"选择音质", "Hi-Res", "当前偏好", "实际音质：无损"} {
 		if !strings.Contains(out, text) {
 			t.Fatalf("缺少 %q: %s", text, out)
@@ -103,9 +102,8 @@ func TestQualityDecodeDetails(t *testing.T) {
 	if !strings.Contains(m.headerRight(), "无损") {
 		t.Fatal("头部应以接口等级为准")
 	}
-	m.openQualityPicker()
-	view := m.buildViewState().quality
-	screen := strip(renderQualityPicker(*view, testStyles(), m.width, m.height))
+	m.togglePopup(&m.qualityPicker)
+	screen := strip(m.buildViewState().popup.render(testStyles(), m.width, m.height))
 	for _, part := range []string{"实际音质：无损", "flac", "48 kHz", "s32"} {
 		if !strings.Contains(screen, part) {
 			t.Fatalf("缺少解码参数 %s", part)

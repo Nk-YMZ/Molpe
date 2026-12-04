@@ -18,7 +18,7 @@ const themePickerWidth = 32
 // themePicker 主题选择弹窗。打开时合并内置主题并重新扫描扩展主题目录，
 // 因此修改扩展主题文件后重新打开或再次选中即可生效。
 type themePicker struct {
-	open bool
+	popupBase
 	list listModel[string]
 }
 
@@ -27,47 +27,46 @@ func themePickerHeight(screenHeight int) int {
 	return max(3, min(themePickerMaxRows, screenHeight-6))
 }
 
-// openThemePicker 合并内置/扩展主题并打开选择弹窗，光标定位到当前主题。
-func (m *Model) openThemePicker() {
+// open 合并内置/扩展主题，光标定位到当前主题；读取主题目录失败时提示并放弃打开。
+func (p *themePicker) open(m *Model) bool {
 	names, err := ListThemes(m.dirs.Config)
 	if err != nil {
 		m.errNote = err.Error()
-		return
+		return false
 	}
-	m.picker.list.SetItems(names)
-	m.picker.list.SetHeight(themePickerHeight(m.height))
-	m.picker.list.Select(func(n string) bool { return n == m.themeName })
-	// 选择弹窗与队列弹窗互斥。
-	m.popup.open = false
-	m.quality.open = false
-	m.picker.open = true
+	p.list.SetItems(names)
+	p.list.SetHeight(themePickerHeight(m.height))
+	p.list.Select(func(n string) bool { return n == m.themeName })
+	return true
 }
 
-// updatePicker 处理主题选择弹窗打开时的按键。
-func (m *Model) updatePicker(msg tea.KeyPressMsg) tea.Cmd {
-	if cmd, ok := m.quitKey(msg); ok {
-		return cmd
-	}
+func (p *themePicker) resize(m *Model) {
+	p.list.SetHeight(themePickerHeight(m.height))
+}
+
+// handleKey 处理弹窗自己的按键：移动光标、回车应用主题。
+// 关闭（t/esc/b）与退出键由壳统一处理。
+func (p *themePicker) handleKey(m *Model, msg tea.KeyPressMsg) (tea.Cmd, bool) {
 	switch {
-	case key.Matches(msg, m.keys.Theme), key.Matches(msg, m.keys.Back):
-		m.picker.open = false
 	case key.Matches(msg, m.keys.Up):
-		m.picker.list.Move(-1)
+		p.list.Move(-1)
 	case key.Matches(msg, m.keys.Down):
-		m.picker.list.Move(1)
+		p.list.Move(1)
 	case key.Matches(msg, m.keys.Top):
-		m.picker.list.GoTop()
+		p.list.GoTop()
 	case key.Matches(msg, m.keys.Bottom):
-		m.picker.list.GoBottom()
+		p.list.GoBottom()
 	case key.Matches(msg, m.keys.Enter):
-		name, ok := m.picker.list.Selected()
-		m.picker.open = false
+		name, ok := p.list.Selected()
+		p.setOpen(false)
 		if !ok {
-			return nil
+			return nil, true
 		}
-		return m.applyTheme(name)
+		return m.applyTheme(name), true
+	default:
+		return nil, false
 	}
-	return nil
+	return nil, true
 }
 
 // applyTheme 加载并应用主题：重建样式并通知后端持久化主题名
@@ -84,4 +83,12 @@ func (m *Model) applyTheme(name string) tea.Cmd {
 	m.refreshCoverArt()
 	_ = m.srv.Send(ipc.TSetTheme, ipc.ThemeCmd{Name: name})
 	return m.setNote("已切换主题："+name, false)
+}
+
+func (p *themePicker) snapshot(*Model) popupSnapshot {
+	return listPopupView{
+		title:    "选择主题",
+		maxInner: themePickerWidth - 4,
+		list:     p.list.snapshot(func(_ int, name string) listItemView { return listItemView{primary: name} }),
+	}
 }

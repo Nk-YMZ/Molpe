@@ -1,4 +1,6 @@
-// 弹窗的渲染：播放队列、主题选择、音质选择，统一装框、附字符阴影并居中于整屏。
+// 弹窗的渲染：各快照类型实现 render（见 popup.go 的 popupSnapshot），壳的 renderRoot
+// 只调 render、不区分是哪个弹窗；公共外框（标题、分隔线、边框、阴影、居中）由 popupFrame
+// 统一完成。列表类弹窗（主题、音质）共用 listPopupView。
 
 package ui
 
@@ -9,8 +11,30 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// popupRowView 队列弹窗行快照。
-type popupRowView struct {
+// popupFrame 弹窗的公共外框：标题、分隔线、正文各行与底部提示行，装入主题边框、
+// 附字符阴影后居中放置在 width×height 的区域内；inner 为内容宽度（分隔线长度）。
+// body 与 footer 是已按主题着色的文本行。
+func popupFrame(title string, inner int, body []string, footer string, sty styles, width, height int) string {
+	lines := []string{
+		sty.Accent2.Bold(true).Render(ansi.Truncate(title, inner, "")),
+		sty.Faint.Render(strings.Repeat(sty.glyphs.Rule, inner)),
+	}
+	lines = append(lines, body...)
+	if footer != "" {
+		lines = append(lines, footer)
+	}
+	return placeCentered(lipgloss.JoinVertical(lipgloss.Left, lines...), sty, width, height)
+}
+
+// pickerFooter 列表类弹窗共用的底部按键提示：键名副强调色、说明微光。
+func pickerFooter(sty styles) string {
+	return sty.Accent2.Render("enter") + sty.Faint.Render(" 应用  ") + sty.Accent2.Render("esc") + sty.Faint.Render(" 关闭")
+}
+
+// ---- 播放队列 ----
+
+// queueRowView 队列弹窗的一行快照。
+type queueRowView struct {
 	header  bool   // 分区标题行
 	title   string // header 行文本
 	text    string // 曲目行文本
@@ -18,87 +42,74 @@ type popupRowView struct {
 	dim     bool   // 历史/后续（弱化显示）
 }
 
-// popupView 队列弹窗快照。
-type popupView struct {
-	rows   []popupRowView
+// queuePopupView 队列弹窗快照：全部行与滚动窗口。
+type queuePopupView struct {
+	rows   []queueRowView
 	cursor int
 	offset int
 	height int
 }
 
-type qualityPickerView struct {
-	list    listView
-	actual  string
-	details string
-}
-
-// renderQueuePopup 渲染播放队列弹窗，带字符阴影居中放置在整个屏幕上。
-func renderQueuePopup(p popupView, sty styles, width, height int) string {
-	var b strings.Builder
-	b.WriteString(sty.Accent2.Bold(true).Render("播放队列") + "\n")
-	b.WriteString(sty.Faint.Render(strings.Repeat(sty.glyphs.Rule, queuePopupWidth-4)) + "\n")
-	if len(p.rows) == 0 {
-		b.WriteString(sty.Faint.Render("（空）") + "\n")
+// render 渲染播放队列：分区标题两侧缀装饰线并与其上内容空一行，曲目行按来源弱化，
+// 当前曲目带播放符号，光标行加光标符号；窗口外的行不画。
+func (v queuePopupView) render(sty styles, width, height int) string {
+	body := make([]string, 0, v.height)
+	if len(v.rows) == 0 {
+		body = append(body, sty.Faint.Render("（空）"))
 	}
-	end := min(p.offset+p.height, len(p.rows))
-	for i := p.offset; i < end; i++ {
-		row := p.rows[i]
+	end := min(v.offset+v.height, len(v.rows))
+	for i := v.offset; i < end; i++ {
+		row := v.rows[i]
 		if row.header {
-
-			if i > p.offset {
-				b.WriteString("\n")
+			if i > v.offset {
+				body = append(body, "")
 			}
-			b.WriteString(sty.Faint.Render(sty.popupRule+" ") + sty.Muted.Render(row.title) + sty.Faint.Render(" "+sty.popupRule) + "\n")
+			body = append(body, sty.Faint.Render(sty.popupRule+" ")+sty.Muted.Render(row.title)+sty.Faint.Render(" "+sty.popupRule))
 			continue
 		}
 		text := ansi.Truncate(row.text, queuePopupWidth-4, "")
-		marker := sty.cursorBlank
-		style := sty.Item
+		marker, style := sty.cursorBlank, sty.Item
 		switch {
 		case row.current:
-			marker = sty.glyphs.Playing
-			style = sty.Selected
+			marker, style = sty.glyphs.Playing, sty.Selected
 		case row.dim:
 			style = sty.Faint
 		}
-		if i == p.cursor {
+		if i == v.cursor {
 			if !row.current {
 				marker = sty.glyphs.Cursor
 			}
 			style = sty.Selected
 		}
-		b.WriteString(style.Render(marker+text) + "\n")
+		body = append(body, style.Render(marker+text))
 	}
-	b.WriteString(sty.Accent2.Render("j/k") + sty.Faint.Render(" 移动  ") + sty.Accent2.Render("del") + sty.Faint.Render(" 删除  ") + sty.Accent2.Render("esc") + sty.Faint.Render(" 关闭"))
-	return placeCentered(b.String(), sty, width, height)
+	footer := sty.Accent2.Render("j/k") + sty.Faint.Render(" 移动  ") +
+		sty.Accent2.Render("del") + sty.Faint.Render(" 删除  ") + sty.Accent2.Render("esc") + sty.Faint.Render(" 关闭")
+	return popupFrame("播放队列", queuePopupWidth-4, body, footer, sty, width, height)
 }
 
-// renderQualityPicker 渲染音质选择弹窗，带字符阴影居中放置在整个屏幕上。
-func renderQualityPicker(p qualityPickerView, sty styles, width, height int) string {
-	w := max(1, min(44, width-8))
-	hint := sty.Accent2.Render("enter") + sty.Faint.Render(" 应用  ") + sty.Accent2.Render("esc") + sty.Faint.Render(" 关闭")
-	content := lipgloss.JoinVertical(lipgloss.Left,
-		sty.Accent2.Bold(true).Render(ansi.Truncate("选择音质", w, "")),
-		sty.Faint.Render(strings.Repeat(sty.glyphs.Rule, w)),
-		renderList(p.list, sty, w),
-		"",
-		sty.Muted.Render(ansi.Truncate(p.actual, w, "")),
-		sty.Muted.Render(ansi.Truncate(p.details, w, "")),
-		sty.Faint.Render(ansi.Truncate("可用音质取决于歌曲资源与账号权限", w, "")),
-		ansi.Truncate(hint, w, ""),
-	)
-	return placeCentered(content, sty, width, height)
+// ---- 列表类弹窗（主题选择、音质选择）----
+
+// listPopupView 列表类弹窗快照：标题、列表与列表下方的说明行。
+type listPopupView struct {
+	title    string
+	maxInner int // 内容宽度上限；实际宽度随窗口收窄
+	list     listView
+	notes    []string // 列表下方的说明行（次要文本色），可为空字符串占位
+	hint     string   // 说明行之后的一句补充提示（微光），可为空
 }
 
-func renderThemePicker(l listView, sty styles, width, height int) string {
-	content := lipgloss.JoinVertical(lipgloss.Left,
-		sty.Accent2.Bold(true).Render("选择主题"),
-		sty.Faint.Render(strings.Repeat(sty.glyphs.Rule, themePickerWidth-4)),
-		renderList(l, sty, themePickerWidth-4),
-		"",
-		sty.Accent2.Render("enter")+sty.Faint.Render(" 应用  ")+sty.Accent2.Render("esc")+sty.Faint.Render(" 关闭"),
-	)
-	return placeCentered(content, sty, width, height)
+// render 渲染列表类弹窗：标题、分隔线、列表、空行、说明行、补充提示与底部按键提示。
+func (v listPopupView) render(sty styles, width, height int) string {
+	inner := max(1, min(v.maxInner, width-8))
+	body := []string{renderList(v.list, sty, inner), ""}
+	for _, n := range v.notes {
+		body = append(body, sty.Muted.Render(ansi.Truncate(n, inner, "")))
+	}
+	if v.hint != "" {
+		body = append(body, sty.Faint.Render(ansi.Truncate(v.hint, inner, "")))
+	}
+	return popupFrame(v.title, inner, body, pickerFooter(sty), sty, width, height)
 }
 
 // placeCentered 将内容装入主题边框，附字符阴影后居中放置在屏幕上。

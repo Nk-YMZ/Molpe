@@ -111,7 +111,7 @@ func (m *Model) syncGraphics() tea.Cmd {
 		return g.clear()
 	}
 	// 虚拟图片随占位符隐藏，弹窗和浏览页期间保留已确认的图片以供恢复。
-	if !m.current().embedsCover() || m.popup.open || m.picker.open || m.quality.open {
+	if !m.current().embedsCover() || m.openPopup() != nil {
 		return nil
 	}
 	if m.cover.image == nil || layout.coverWidth == 0 {
