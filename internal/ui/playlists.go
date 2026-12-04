@@ -113,11 +113,6 @@ func (s *playlistsScreen) body(m *Model) bodyView {
 
 func (s *playlistsScreen) reload(m *Model) tea.Cmd { return s.load(m) }
 
-func (s *playlistsScreen) help(m *Model) []key.Binding {
-	return []key.Binding{m.keys.Up, m.keys.Down, m.keys.Enter, m.keys.Quality, m.keys.SeekBack, m.keys.Next, m.keys.Prev,
-		m.keys.ModeCycle, m.keys.Queue, m.keys.Theme, m.keys.VolumeUp, m.keys.Refresh}
-}
-
 func (s *playlistsScreen) embedsCover() bool { return false }
 
 // fetchPlaylistsCmd 向后端请求歌单列表。

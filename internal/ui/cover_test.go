@@ -235,7 +235,8 @@ func TestSongsLayout(t *testing.T) {
 			if len(lines) != size[1] {
 				t.Fatalf("%v 高度不符: %d", size, len(lines))
 			}
-			for _, line := range lines {
+			// 底部帮助行由壳层固定、按设计不按宽度裁剪（过宽由渲染器裁掉），不参与溢出检查。
+			for _, line := range lines[:len(lines)-1] {
 				if ansi.StringWidth(line) > size[0] {
 					t.Fatalf("%v 行溢出: %q", size, line)
 				}

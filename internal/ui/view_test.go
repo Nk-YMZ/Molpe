@@ -164,15 +164,22 @@ func TestRenderProgressNarrow(t *testing.T) {
 	}
 }
 
-func TestRenderHintFits(t *testing.T) {
-	sty := testStyles()
+// 底部帮助行由壳层固定：任何页面都是同一行，顺序为 上一首/下一首、下一首播放、音量、后台、退出、帮助。
+func TestRenderHint(t *testing.T) {
 	m := Model{keys: defaultKeyMap(), stack: []screen{&songsScreen{}}}
-	out := strip(renderHint(m.buildViewState().helpBindings, 40, sty))
-	if ansi.StringWidth(out) > 40 {
-		t.Errorf("帮助行超出宽度: %d: %q", ansi.StringWidth(out), out)
+	out := strip(renderHint(m.buildViewState().helpBindings, testStyles()))
+	if want := "[ ] 上一首/下一首  n 下一首播放  +/- 音量  Q 后台  q 退出  ? 帮助"; out != want {
+		t.Fatalf("帮助行不符:\n got %q\nwant %q", out, want)
 	}
-	if !strings.Contains(out, "上") {
-		t.Errorf("帮助行应包含靠前的按键: %q", out)
+}
+
+// 弹窗打开时：弹窗居中于帮助行以上，帮助行仍是最后一行，总行数等于窗口高度。
+func TestRenderRootWithPopup(t *testing.T) {
+	m := Model{keys: defaultKeyMap(), stack: []screen{&playlistsScreen{}}, width: 80, height: 30}
+	m.togglePopup(&m.qualityPicker)
+	lines := strings.Split(strip(renderRoot(m.buildViewState(), testStyles())), "\n")
+	if len(lines) != 30 || !strings.Contains(lines[29], "? 帮助") {
+		t.Fatalf("弹窗应占前 29 行、帮助行在最后一行: 行数 %d, 末行 %q", len(lines), lines[len(lines)-1])
 	}
 }
 

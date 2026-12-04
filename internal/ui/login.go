@@ -6,7 +6,6 @@ package ui
 import (
 	"time"
 
-	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"github.com/skip2/go-qrcode"
 
@@ -112,10 +111,6 @@ func (s *loginScreen) reload(*Model) tea.Cmd { return nil } // 登录页没有�
 
 func (s *loginScreen) body(*Model) bodyView {
 	return bodyView{kind: bodyLogin, login: loginView{art: s.art, status: s.status, frame: s.frame}}
-}
-
-func (s *loginScreen) help(m *Model) []key.Binding {
-	return []key.Binding{m.keys.Quality, m.keys.Refresh}
 }
 
 func (s *loginScreen) embedsCover() bool { return false }

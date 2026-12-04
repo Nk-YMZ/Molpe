@@ -6,9 +6,9 @@
 // 锚点本地外推，不向后端周期轮询。
 //
 // 结构上分为壳与页面：壳（本文件）持有连接、共享的播放状态与定时器、封面、
-// 弹窗、全局按键与外层栅格，并维护一个页面栈表达层级（进下一级 push、返回 pop）；
-// 每个页面一个文件（playlists.go / songs.go / login.go），只管自己的数据、按键、
-// 正文与帮助行。渲染统一在 *_view.go，是唯一 import lipgloss 的地方。
+// 弹窗、全局按键、底部帮助行与外层栅格，并维护一个页面栈表达层级（进下一级 push、返回 pop）；
+// 每个页面一个文件（playlists.go / songs.go / login.go），只管自己的数据、按键与正文。
+// 按键表在 keys.go，弹窗的壳层管线在 popup.go。渲染统一在 *_view.go，是唯一 import lipgloss 的地方。
 package ui
 
 import (
@@ -25,59 +25,6 @@ import (
 	"molpe/internal/queue"
 )
 
-type keyMap struct {
-	Up         key.Binding
-	Down       key.Binding
-	Top        key.Binding
-	Bottom     key.Binding
-	Enter      key.Binding
-	Back       key.Binding
-	Toggle     key.Binding
-	SeekBack   key.Binding
-	SeekFwd    key.Binding
-	Next       key.Binding
-	Prev       key.Binding
-	PlayNext   key.Binding
-	ModeCycle  key.Binding
-	VolumeUp   key.Binding
-	VolumeDown key.Binding
-	Refresh    key.Binding // 全局刷新：前后端状态强制对齐（自救入口）
-	Queue      key.Binding // 播放队列弹窗
-	Delete     key.Binding // 弹窗内删除选中曲目
-	Theme      key.Binding // 主题选择弹窗
-	Quality    key.Binding // 音质选择弹窗
-	Detach     key.Binding // 转入后台：关闭界面，后端继续播放
-	Quit       key.Binding
-}
-
-// defaultKeyMap 返回默认按键绑定；后续将支持在配置文件中覆盖。
-func defaultKeyMap() keyMap {
-	return keyMap{
-		Up:         key.NewBinding(key.WithKeys("k", "up"), key.WithHelp("k/↑", "上")),
-		Down:       key.NewBinding(key.WithKeys("j", "down"), key.WithHelp("j/↓", "下")),
-		Top:        key.NewBinding(key.WithKeys("g"), key.WithHelp("g", "顶部")),
-		Bottom:     key.NewBinding(key.WithKeys("G"), key.WithHelp("G", "底部")),
-		Enter:      key.NewBinding(key.WithKeys("enter"), key.WithHelp("enter", "进入")),
-		Back:       key.NewBinding(key.WithKeys("b", "esc"), key.WithHelp("b/esc", "返回")),
-		Toggle:     key.NewBinding(key.WithKeys("space"), key.WithHelp("space", "播放/暂停")),
-		SeekBack:   key.NewBinding(key.WithKeys("left"), key.WithHelp("←/→", "快退/快进")),
-		SeekFwd:    key.NewBinding(key.WithKeys("right"), key.WithHelp("", "")),
-		Next:       key.NewBinding(key.WithKeys("]"), key.WithHelp("]", "下一首")),
-		Prev:       key.NewBinding(key.WithKeys("["), key.WithHelp("[", "上一首")),
-		PlayNext:   key.NewBinding(key.WithKeys("n"), key.WithHelp("n", "下一首播放")),
-		ModeCycle:  key.NewBinding(key.WithKeys("m"), key.WithHelp("m", "播放模式")),
-		VolumeUp:   key.NewBinding(key.WithKeys("+", "="), key.WithHelp("+/-", "音量")),
-		VolumeDown: key.NewBinding(key.WithKeys("-"), key.WithHelp("", "")),
-		Refresh:    key.NewBinding(key.WithKeys("r"), key.WithHelp("r", "刷新")),
-		Queue:      key.NewBinding(key.WithKeys("l"), key.WithHelp("l", "队列")),
-		Delete:     key.NewBinding(key.WithKeys("delete", "ctrl+d"), key.WithHelp("del", "删除")),
-		Theme:      key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "主题")),
-		Quality:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "音质")),
-		Detach:     key.NewBinding(key.WithKeys("Q"), key.WithHelp("Q", "后台")),
-		Quit:       key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "退出")),
-	}
-}
-
 // screen 是正文区的一个页面。壳只通过这组方法与页面交互，不关心具体是哪个页面；
 // 页面通过 *Model 读写壳持有的共享状态（按键表、播放快照、封面、提示等）。
 type screen interface {
@@ -90,8 +37,6 @@ type screen interface {
 	reload(m *Model) tea.Cmd
 	// body 产出正文区快照。
 	body(m *Model) bodyView
-	// help 返回底部帮助行的按键（壳会在末尾追加后台/退出）。
-	help(m *Model) []key.Binding
 	// embedsCover 报告页面是否在正文内画封面与歌词：外层歌词区随之收起，
 	// 封面下载与终端图片传输随之启用。
 	embedsCover() bool
@@ -106,8 +51,7 @@ func (checkingScreen) reload(*Model) tea.Cmd                             { retur
 func (checkingScreen) body(*Model) bodyView {
 	return bodyView{kind: bodyNotice, notice: "正在检查登录状态…"}
 }
-func (checkingScreen) help(*Model) []key.Binding { return nil }
-func (checkingScreen) embedsCover() bool         { return false }
+func (checkingScreen) embedsCover() bool { return false }
 
 // current 返回栈顶页面。
 func (m *Model) current() screen {
@@ -582,7 +526,7 @@ func (m *Model) buildViewState() viewState {
 		gapAbove:         m.lyricGapAbove,
 		gapBelow:         m.lyricGapBelow,
 		playbackGapBelow: m.playbackGapBelow,
-		helpBindings:     append(cur.help(m), m.keys.Detach, m.keys.Quit),
+		helpBindings:     m.keys.helpLine(),
 		body:             cur.body(m),
 	}
 	s.progress = progressView{pos: m.playPos(), ok: m.st.Playing != nil}

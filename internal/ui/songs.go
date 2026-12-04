@@ -141,13 +141,6 @@ func (s *songsScreen) body(m *Model) bodyView {
 
 func (s *songsScreen) reload(m *Model) tea.Cmd { return s.load(m) }
 
-func (s *songsScreen) help(m *Model) []key.Binding {
-	enter := m.keys.Enter
-	enter.SetHelp("enter", "播放")
-	return []key.Binding{m.keys.Up, m.keys.Down, enter, m.keys.Toggle, m.keys.Quality, m.keys.SeekBack, m.keys.PlayNext,
-		m.keys.Next, m.keys.Prev, m.keys.ModeCycle, m.keys.Queue, m.keys.Theme, m.keys.VolumeUp, m.keys.Back, m.keys.Refresh}
-}
-
 func (s *songsScreen) embedsCover() bool { return true }
 
 // fetchSongsCmd 向后端请求歌单歌曲。

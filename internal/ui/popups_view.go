@@ -11,24 +11,15 @@ import (
 	"github.com/charmbracelet/x/ansi"
 )
 
-// popupFrame 弹窗的公共外框：标题、分隔线、正文各行与底部提示行，装入主题边框、
-// 附字符阴影后居中放置在 width×height 的区域内；inner 为内容宽度（分隔线长度）。
-// body 与 footer 是已按主题着色的文本行。
-func popupFrame(title string, inner int, body []string, footer string, sty styles, width, height int) string {
+// popupFrame 弹窗的公共外框：标题、分隔线与正文各行，装入主题边框、附字符阴影后
+// 居中放置在 width×height 的区域内；inner 为内容宽度（分隔线长度）。body 是已着色的文本行。
+func popupFrame(title string, inner int, body []string, sty styles, width, height int) string {
 	lines := []string{
 		sty.Accent2.Bold(true).Render(ansi.Truncate(title, inner, "")),
 		sty.Faint.Render(strings.Repeat(sty.glyphs.Rule, inner)),
 	}
 	lines = append(lines, body...)
-	if footer != "" {
-		lines = append(lines, footer)
-	}
 	return placeCentered(lipgloss.JoinVertical(lipgloss.Left, lines...), sty, width, height)
-}
-
-// pickerFooter 列表类弹窗共用的底部按键提示：键名副强调色、说明微光。
-func pickerFooter(sty styles) string {
-	return sty.Accent2.Render("enter") + sty.Faint.Render(" 应用  ") + sty.Accent2.Render("esc") + sty.Faint.Render(" 关闭")
 }
 
 // ---- 播放队列 ----
@@ -83,9 +74,7 @@ func (v queuePopupView) render(sty styles, width, height int) string {
 		}
 		body = append(body, style.Render(marker+text))
 	}
-	footer := sty.Accent2.Render("j/k") + sty.Faint.Render(" 移动  ") +
-		sty.Accent2.Render("del") + sty.Faint.Render(" 删除  ") + sty.Accent2.Render("esc") + sty.Faint.Render(" 关闭")
-	return popupFrame("播放队列", queuePopupWidth-4, body, footer, sty, width, height)
+	return popupFrame("播放队列", queuePopupWidth-4, body, sty, width, height)
 }
 
 // ---- 列表类弹窗（主题选择、音质选择）----
@@ -99,7 +88,7 @@ type listPopupView struct {
 	hint     string   // 说明行之后的一句补充提示（微光），可为空
 }
 
-// render 渲染列表类弹窗：标题、分隔线、列表、空行、说明行、补充提示与底部按键提示。
+// render 渲染列表类弹窗：标题、分隔线、列表、空行、说明行与补充提示。
 func (v listPopupView) render(sty styles, width, height int) string {
 	inner := max(1, min(v.maxInner, width-8))
 	body := []string{renderList(v.list, sty, inner), ""}
@@ -109,7 +98,7 @@ func (v listPopupView) render(sty styles, width, height int) string {
 	if v.hint != "" {
 		body = append(body, sty.Faint.Render(ansi.Truncate(v.hint, inner, "")))
 	}
-	return popupFrame(v.title, inner, body, pickerFooter(sty), sty, width, height)
+	return popupFrame(v.title, inner, body, sty, width, height)
 }
 
 // placeCentered 将内容装入主题边框，附字符阴影后居中放置在屏幕上。
