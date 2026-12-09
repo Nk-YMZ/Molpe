@@ -130,6 +130,20 @@ python3 packaging/macos/build.py --go "$(command -v go)" --output dist/macos-rev
 `./dev.sh` 直接恢复界面。注意 MPRIS 总线名全用户唯一，两个实例同时跑时后启动的拿不到
 媒体键控制。
 
+### 下载工具 molpe-dl
+
+仓库内附带一个独立小工具，把歌单下载为带完整标签（歌名、艺术家、专辑、封面、歌词）的
+本地 FLAC，供其他本地播放器使用；它复用 molpe 的登录态，不影响播放器本身。
+
+```sh
+go build -o molpe-dl ./cmd/molpe-dl
+./molpe-dl -list                # 列出歌单
+./molpe-dl -p 歌单名或ID        # 下载到 ~/Music/molpe/<歌单名>/，已有的歌曲自动跳过
+```
+
+默认请求 Hi-Res（没有的曲目回退到无损，拿不到无损的跳过），单线程并在相邻歌曲之间随机停顿，
+遇到服务端风控或连续失败即整批停止，以免连累账号。
+
 ## TODO
 
 - [ ] 更多播放队列模式，以及对现有队列逻辑的持续打磨

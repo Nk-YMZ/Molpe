@@ -31,9 +31,10 @@ Linux 终端里的网易云音乐 TUI 播放器；macOS 的适配独立进行（
 | `internal/mpris/` | MPRIS2 D-Bus 服务 |
 | `internal/config/` | XDG 目录与 `config.json` |
 | `internal/ui/` | TUI：壳（`ui.go`：连接、共享播放状态、页面栈）、按键表（`keys.go`）、弹窗管线（`popup.go`）、各页面与弹窗（各配一个 `*_view.go` 渲染）、主题、列表控件、封面与终端图片 |
+| `cmd/molpe-dl/`、`internal/downloader/` | 仓库内的独立小工具：把歌单下载为带标签、封面与歌词的本地 FLAC，复用 `netease` 的登录态与接口；不属于播放器本体，也不随包发布 |
 
 依赖方向：`server` 聚合全部后端模块；歌曲、歌单、队列状态等数据类型定义在 `netease`/`queue`，
-由 `ipc` 与 `ui` 共用；`ui` 不接触 `player`/`mpris`，除下载封面外不访问网络。
+由 `ipc` 与 `ui` 共用；`ui` 不接触 `player`/`mpris`，除下载封面外不访问网络；`downloader` 只依赖 `netease`。
 
 其余顶层内容：`dev.sh`（隔离开发环境）、`PKGBUILD`/`molpe.service`/`packaging/macos/`（打包）、
 `README.md`（面向用户）、`docs/MACOS.md`（macOS 适配记录）。`dist/`、`molpe-bin/`（AUR 仓库）、
@@ -153,6 +154,7 @@ Linux 终端里的网易云音乐 TUI 播放器；macOS 的适配独立进行（
 - 本地打包不得在仓库根目录裸跑 makepkg，必须：
   `mkdir -p /tmp/molpe-build/{build,srcdest} && BUILDDIR=/tmp/molpe-build/build SRCDEST=/tmp/molpe-build/srcdest PKGDEST=dist makepkg -f`
 - macOS 包由 `packaging/macos/build.py` 构建，见 `docs/MACOS.md`。
+- 下载工具单独构建：`go build -o molpe-dl ./cmd/molpe-dl`，用法见其包注释与 README「开发」一节。
 
 ## 平台策略
 
