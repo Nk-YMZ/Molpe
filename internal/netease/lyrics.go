@@ -19,15 +19,28 @@ type LyricLine struct {
 // Lyrics 获取歌曲歌词。includeTranslation 为 true 时，翻译按相同时间戳
 // 合并到对应歌词行之后（“原文 译文”）；时间戳对不上的翻译行直接丢弃。
 func (c *Client) Lyrics(id int64, includeTranslation bool) ([]LyricLine, error) {
+	orig, trans, err := c.LyricLines(id)
+	if err != nil {
+		return nil, err
+	}
+	if includeTranslation {
+		mergeTranslation(orig, trans)
+	}
+	return orig, nil
+}
+
+// LyricLines 获取歌曲歌词的原文行与译词行，各自按时间排序、互不合并
+// （没有译文时 trans 为空），供需要分开处理两者的场合（如导出歌词文件）。
+func (c *Client) LyricLines(id int64) (orig, trans []LyricLine, err error) {
 	op := fmt.Sprintf("获取歌曲 %d 歌词", id)
 	code, body, err := c.call(op, "/api/song/lyric", map[string]any{
 		"id": id, "lv": -1, "kv": -1, "tv": -1, "rv": -1, "_nmclfl": 1,
 	})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if code != 200 {
-		return nil, requestError(op, code, body)
+		return nil, nil, requestError(op, code, body)
 	}
 	var resp struct {
 		LRC struct {
@@ -38,13 +51,9 @@ func (c *Client) Lyrics(id int64, includeTranslation bool) ([]LyricLine, error) 
 		} `json:"tlyric"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return nil, fmt.Errorf("解析歌曲 %d 歌词失败: %w", id, err)
+		return nil, nil, fmt.Errorf("解析歌曲 %d 歌词失败: %w", id, err)
 	}
-	lines := parseLRC(resp.LRC.Lyric)
-	if includeTranslation && resp.TLyric.Lyric != "" {
-		mergeTranslation(lines, resp.TLyric.Lyric)
-	}
-	return lines, nil
+	return parseLRC(resp.LRC.Lyric), parseLRC(resp.TLyric.Lyric), nil
 }
 
 // lrcTimeRE 匹配 LRC 时间戳，如 [01:23.45]。
@@ -74,14 +83,14 @@ func parseLRC(lrc string) []LyricLine {
 }
 
 // mergeTranslation 将翻译歌词按相同时间戳合并进原文行（原文在前）。
-func mergeTranslation(lines []LyricLine, tlyric string) {
+func mergeTranslation(lines, translation []LyricLine) {
 	byTime := make(map[float64]int, len(lines))
 	for i, l := range lines {
 		if _, ok := byTime[l.Time]; !ok {
 			byTime[l.Time] = i
 		}
 	}
-	for _, t := range parseLRC(tlyric) {
+	for _, t := range translation {
 		if i, ok := byTime[t.Time]; ok {
 			lines[i].Text += " " + t.Text
 		}

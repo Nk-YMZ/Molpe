@@ -28,7 +28,7 @@ func TestParseLRC(t *testing.T) {
 
 func TestMergeTranslation(t *testing.T) {
 	lines := parseLRC("[00:01.00]hello\n[00:02.00]world")
-	mergeTranslation(lines, "[00:01.00]你好\n[00:03.00]时间戳对不上")
+	mergeTranslation(lines, parseLRC("[00:01.00]你好\n[00:03.00]时间戳对不上"))
 	if lines[0].Text != "hello 你好" {
 		t.Fatalf("合并失败: %q", lines[0].Text)
 	}

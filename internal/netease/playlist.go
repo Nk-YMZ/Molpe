@@ -58,24 +58,32 @@ func (c *Client) UserPlaylists(uid int64) ([]Playlist, error) {
 
 // Song 是歌曲的基本信息。
 type Song struct {
-	ID       int64
-	Name     string
-	Artists  string // 多个艺术家以 / 分隔
-	Album    string
-	CoverURL string // 专辑封面地址（统一为 https），供封面显示与 MPRIS 使用
-	Duration time.Duration
+	ID          int64
+	Name        string
+	Artists     string // 多个艺术家以 / 分隔
+	Album       string
+	AlbumID     int64  // 专辑 ID，供按专辑补全信息使用
+	CoverURL    string // 专辑封面地址（统一为 https），供封面显示与 MPRIS 使用
+	Duration    time.Duration
+	TrackNumber int   // 专辑内音轨序号（接口未给出时为 0）
+	DiscNumber  int   // 碟号（接口未给出时为 0）
+	PublishTime int64 // 发行时间（毫秒时间戳，未给出时为 0）
 }
 
 // songDetailJSON 是歌曲对象的公共字段：歌单详情的 tracks[] 与歌曲详情接口的
 // songs[] 结构相同（实测逐字段一致，仅封面地址协议不同）。
 type songDetailJSON struct {
-	ID   int64  `json:"id"`
-	Name string `json:"name"`
-	DT   int64  `json:"dt"`
-	Ar   []struct {
+	ID          int64  `json:"id"`
+	Name        string `json:"name"`
+	DT          int64  `json:"dt"`
+	No          int    `json:"no"`
+	CD          string `json:"cd"`
+	PublishTime int64  `json:"publishTime"`
+	Ar          []struct {
 		Name string `json:"name"`
 	} `json:"ar"`
 	Al struct {
+		ID     int64  `json:"id"`
 		Name   string `json:"name"`
 		PicURL string `json:"picUrl"`
 	} `json:"al"`
@@ -90,13 +98,18 @@ func (t songDetailJSON) toSong() Song {
 	if after, ok := strings.CutPrefix(cover, "http://"); ok {
 		cover = "https://" + after // 歌单详情下发 http 地址，同一资源支持 https
 	}
+	disc, _ := strconv.Atoi(t.CD)
 	return Song{
-		ID:       t.ID,
-		Name:     t.Name,
-		Artists:  strings.Join(artists, "/"),
-		Album:    t.Al.Name,
-		CoverURL: cover,
-		Duration: time.Duration(t.DT) * time.Millisecond,
+		ID:          t.ID,
+		Name:        t.Name,
+		Artists:     strings.Join(artists, "/"),
+		Album:       t.Al.Name,
+		AlbumID:     t.Al.ID,
+		CoverURL:    cover,
+		Duration:    time.Duration(t.DT) * time.Millisecond,
+		TrackNumber: t.No,
+		DiscNumber:  disc,
+		PublishTime: t.PublishTime,
 	}
 }
 
@@ -139,7 +152,7 @@ func (c *Client) PlaylistSongs(id int64) ([]Song, error) {
 	}
 	for start := 0; start < len(missing); start += songDetailBatch {
 		batch := missing[start:min(start+songDetailBatch, len(missing))]
-		songs, err := c.songDetails(batch)
+		songs, err := c.SongDetails(batch)
 		if err != nil {
 			return nil, err
 		}
@@ -157,8 +170,8 @@ func (c *Client) PlaylistSongs(id int64) ([]Song, error) {
 	return songs, nil
 }
 
-// songDetails 按 ID 批量拉取歌曲详情。
-func (c *Client) songDetails(ids []int64) ([]Song, error) {
+// SongDetails 按 ID 批量拉取歌曲详情（单次上限 songDetailBatch）。
+func (c *Client) SongDetails(ids []int64) ([]Song, error) {
 	var cParam strings.Builder
 	cParam.WriteByte('[')
 	for i, id := range ids {

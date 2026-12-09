@@ -469,6 +469,10 @@ func TestLyricsAndPlaylists(t *testing.T) {
 	if len(lines) != 2 || lines[0].Text != "hello 你好" || lines[1].Text != "world" {
 		t.Fatalf("歌词解析不对: %+v", lines)
 	}
+	orig, trans, err := c.LyricLines(42)
+	if err != nil || len(orig) != 2 || orig[0].Text != "hello" || len(trans) != 1 || trans[0].Text != "你好" {
+		t.Fatalf("原文/译文应分开返回: %+v / %+v err=%v", orig, trans, err)
+	}
 	if rec.hits[0].path != "/api/song/lyric" || rec.hits[0].data["id"] != float64(42) {
 		t.Fatalf("歌词请求不对: %+v", rec.hits[0])
 	}
