@@ -441,8 +441,13 @@ func TestSongURL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if u.URL != "https://m701.music.126.net/x.flac" || u.Level != "hires" || u.Size != 40491562 || u.Type != "flac" {
+	if u.URL != "https://m701.music.126.net/x.flac" || u.Level != "hires" || u.Size != 40491562 || u.Type != "flac" || u.FreeTrial {
 		t.Fatalf("播放地址不对: %+v", u)
+	}
+	// 试听片段：地址照给，但带标记。
+	c, _ = newClient(t, true, replyJSON(`{"code":200,"data":[{"url":"https://x/clip.flac","level":"standard","type":"flac","freeTrialInfo":{"start":0,"end":60,"type":1}}]}`))
+	if u, err := c.SongURL(2, "hires"); err != nil || !u.FreeTrial {
+		t.Fatalf("试听片段应带标记: %+v err=%v", u, err)
 	}
 	if rec.hits[0].path != "/api/song/enhance/player/url/v1" || rec.hits[0].data["ids"] != "[3376569082]" || rec.hits[0].data["level"] != "hires" {
 		t.Fatalf("播放地址请求不对: %+v", rec.hits[0])

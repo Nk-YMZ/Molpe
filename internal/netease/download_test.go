@@ -2,7 +2,6 @@ package netease
 
 import (
 	"errors"
-	"strings"
 	"testing"
 )
 
@@ -37,7 +36,7 @@ func TestDownloadURL(t *testing.T) {
 
 	// 无地址（版权下架）是明确的业务结果。
 	c, _ = newClient(t, true, replyJSON(`{"code":200,"data":{"url":null,"code":404}}`))
-	if _, err := c.DownloadURL(3, "hires"); err == nil || !strings.Contains(err.Error(), "没有可用下载地址") {
-		t.Fatalf("无地址应明确报错: %v", err)
+	if _, err := c.DownloadURL(3, "hires"); !errors.Is(err, ErrNoURL) {
+		t.Fatalf("无地址应以 ErrNoURL 报错（调用方据此改走播放地址）: %v", err)
 	}
 }

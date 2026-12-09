@@ -28,10 +28,11 @@ func NormalizeQuality(q string) string {
 
 // SongURL 是歌曲播放地址及其实际音质信息。
 type SongURL struct {
-	URL   string
-	Level string // 实际获得的音质（可能低于请求音质）
-	Size  int64
-	Type  string // flac / mp3 等
+	URL       string
+	Level     string // 实际获得的音质（可能低于请求音质）
+	Size      int64
+	Type      string // flac / mp3 等
+	FreeTrial bool   // true 表示只是试听片段（账号对该曲没有完整播放权限）
 }
 
 // SongURL 按指定音质获取歌曲播放地址及其实际音质。
@@ -58,10 +59,11 @@ func (c *Client) SongURL(id int64, quality string) (*SongURL, error) {
 	var resp struct {
 		Code int `json:"code"`
 		Data []struct {
-			URL   string `json:"url"`
-			Level string `json:"level"`
-			Size  int64  `json:"size"`
-			Type  string `json:"type"`
+			URL       string           `json:"url"`
+			Level     string           `json:"level"`
+			Size      int64            `json:"size"`
+			Type      string           `json:"type"`
+			FreeTrial *json.RawMessage `json:"freeTrialInfo"`
 		} `json:"data"`
 	}
 	if err := json.Unmarshal(body, &resp); err != nil {
@@ -71,5 +73,5 @@ func (c *Client) SongURL(id int64, quality string) (*SongURL, error) {
 		return nil, fmt.Errorf("歌曲 %d 没有指定音质的可用播放地址", id)
 	}
 	d := resp.Data[0]
-	return &SongURL{URL: d.URL, Level: d.Level, Size: d.Size, Type: d.Type}, nil
+	return &SongURL{URL: d.URL, Level: d.Level, Size: d.Size, Type: d.Type, FreeTrial: d.FreeTrial != nil}, nil
 }

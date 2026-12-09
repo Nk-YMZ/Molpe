@@ -20,6 +20,10 @@ type DownloadURL struct {
 // ErrFreeTrial 表示该曲只提供试听片段。
 var ErrFreeTrial = errors.New("该曲仅提供试听片段")
 
+// ErrNoURL 表示下载接口没有给出地址（接口正常响应，但曲目不开放下载）；
+// 这类曲目往往仍可通过播放地址接口获得文件。
+var ErrNoURL = errors.New("没有可用的下载地址（版权或权限限制）")
+
 // DownloadURL 按指定音质获取歌曲的下载地址（官方客户端的下载接口）。
 //
 // 与播放地址接口 SongURL 相比多给出文件 md5 与试听片段标记：前者用于校验
@@ -59,7 +63,7 @@ func (c *Client) DownloadURL(id int64, quality string) (*DownloadURL, error) {
 		if resp.Data != nil && resp.Data.FreeTrial != nil {
 			return nil, fmt.Errorf("歌曲 %d: %w", id, ErrFreeTrial)
 		}
-		return nil, fmt.Errorf("歌曲 %d 没有可用下载地址（版权或权限限制）", id)
+		return nil, fmt.Errorf("歌曲 %d: %w", id, ErrNoURL)
 	}
 	d := resp.Data
 	return &DownloadURL{

@@ -225,9 +225,20 @@ func (d *Downloader) download(ctx context.Context, song netease.Song, dir string
 
 // resolveURL 取下载地址并确认是无损文件：先按配置的音质请求（服务端会按曲目与
 // 账号权限自动回退），得到的不是 FLAC 时再按 lossless 试一次；只有试听片段或
-// 两种音质都不是 FLAC 时报错。
+// 两种音质都不是 FLAC 时报错。下载接口不开放下载的曲目（ErrNoURL）改走播放地址
+// 接口——那是同一个 CDN 文件，只是没有 md5 可校验。
 func (d *Downloader) resolveURL(songID int64) (*netease.DownloadURL, error) {
-	u, err := d.client.DownloadURL(songID, d.opts.Level)
+	lookup := func(level string) (*netease.DownloadURL, error) {
+		u, err := d.client.DownloadURL(songID, level)
+		if errors.Is(err, netease.ErrNoURL) {
+			var s *netease.SongURL
+			if s, err = d.client.SongURL(songID, level); err == nil {
+				u = &netease.DownloadURL{URL: s.URL, Level: s.Level, Size: s.Size, Type: s.Type, FreeTrial: s.FreeTrial}
+			}
+		}
+		return u, err
+	}
+	u, err := lookup(d.opts.Level)
 	if err != nil {
 		return nil, err
 	}
@@ -238,7 +249,7 @@ func (d *Downloader) resolveURL(songID int64) (*netease.DownloadURL, error) {
 		return u, nil
 	}
 	if d.opts.Level != "lossless" {
-		if u2, err := d.client.DownloadURL(songID, "lossless"); err == nil && u2.Type == "flac" && !u2.FreeTrial {
+		if u2, err := lookup("lossless"); err == nil && u2.Type == "flac" && !u2.FreeTrial {
 			return u2, nil
 		}
 	}
