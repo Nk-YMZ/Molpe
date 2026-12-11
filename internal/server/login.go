@@ -92,7 +92,7 @@ func (s *Server) handleLogin(r loginResult) {
 	}
 	// 歌词原本只在取到播放地址后才拉取；启动恢复或扫码登录后的待播曲目在这里补拉，
 	// 界面才不会在“有当前曲”的同时显示“暂无歌词”。加载中/等待重试的曲目走各自的路。
-	if !s.loading && s.retrySong == nil && s.lyricsSongID != s.playing.Song.ID {
+	if !s.busy() && s.retrySong == nil && s.lyricsSongID != s.playing.Song.ID {
 		s.fetchLyrics(s.playing.Song.ID)
 	}
 }

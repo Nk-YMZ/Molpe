@@ -347,6 +347,7 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 		// 自动出现，不论相关页面是否在最上层。网络恢复时「正在确认网络」的提示随之撤下。
 		if prev.Offline && !st.Offline {
 			m.note, m.noteIsErr = "", false
+			m.cover.failed = false // 网络恢复：失败的封面随下一次对账自动重拉
 		}
 		for _, s := range m.stack {
 			cmds = append(cmds, s.reload(m))

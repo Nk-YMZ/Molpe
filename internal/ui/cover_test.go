@@ -387,9 +387,9 @@ func TestCoverCDNRequest(t *testing.T) {
 	}
 	var data bytes.Buffer
 	_ = png.Encode(&data, coverFixture())
-	original := http.DefaultClient
-	defer func() { http.DefaultClient = original }()
-	http.DefaultClient = &http.Client{Transport: coverTransport(func(r *http.Request) (*http.Response, error) {
+	original := coverClient
+	defer func() { coverClient = original }()
+	coverClient = &http.Client{Transport: coverTransport(func(r *http.Request) (*http.Response, error) {
 		if r.URL.Query().Get("param") != "1024y1024" {
 			t.Fatal("请求必须在下载前携带缩略参数")
 		}
@@ -407,10 +407,10 @@ func (transport coverTransport) RoundTrip(r *http.Request) (*http.Response, erro
 }
 
 func TestCoverFailureDetails(t *testing.T) {
-	original := http.DefaultClient
-	defer func() { http.DefaultClient = original }()
+	original := coverClient
+	defer func() { coverClient = original }()
 	for _, code := range []int{403, 500} {
-		http.DefaultClient = &http.Client{Transport: coverTransport(func(r *http.Request) (*http.Response, error) {
+		coverClient = &http.Client{Transport: coverTransport(func(r *http.Request) (*http.Response, error) {
 			return &http.Response{StatusCode: code, Body: io.NopCloser(strings.NewReader("")), Header: make(http.Header)}, nil
 		})}
 		_, err := (&coverCache{}).load(context.Background(), "https://p1.music.126.net/a.jpg")
@@ -418,11 +418,11 @@ func TestCoverFailureDetails(t *testing.T) {
 			t.Fatal("应透传 HTTP 失败原因")
 		}
 	}
-	http.DefaultClient = &http.Client{Transport: coverTransport(func(r *http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded })}
+	coverClient = &http.Client{Transport: coverTransport(func(r *http.Request) (*http.Response, error) { return nil, context.DeadlineExceeded })}
 	_, err := (&coverCache{}).load(context.Background(), "https://p1.music.126.net/a.jpg?secret=hidden")
 	var urlErr *url.Error
-	if err == nil || !errors.Is(err, context.DeadlineExceeded) || errors.As(err, &urlErr) || strings.Contains(err.Error(), "hidden") {
-		t.Fatal("网络错误应保留原因并省略完整请求地址")
+	if err == nil || !strings.Contains(err.Error(), "无响应") || errors.As(err, &urlErr) || strings.Contains(err.Error(), "hidden") {
+		t.Fatal("超时应给出明确原因并省略完整请求地址")
 	}
 	m := Model{stack: []screen{&songsScreen{}}, theme: DefaultTheme(), keys: defaultKeyMap(), width: 146, height: 41, lyricLines: 5, lyricGapBelow: 1, playbackGapBelow: 1}
 	m.st.Playing = &ipc.Playing{Song: netease.Song{ID: 1}}

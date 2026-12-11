@@ -56,11 +56,15 @@ type Server struct {
 	mpris        *mpris.Service  // nil 表示桌面集成不可用
 	mprisErr     error
 
-	playURL string       // 当前成功提交给 mpv 的来源，用于丢弃旧流参数
-	playing *ipc.Playing // 当前曲目与实际音质，nil 表示无
-	paused  bool         // 用户期望的播放状态（true 为暂停/待播）
-	loading bool         // 播放地址拉取中（切歌已生效、开播或失败收敛前）；期间无音频出声，位置冻结
-	anchor  posAnchor
+	playURL    string       // 当前成功提交给 mpv 的来源，用于丢弃旧流参数
+	playing    *ipc.Playing // 当前曲目与实际音质，nil 表示无
+	paused     bool         // 用户期望的播放状态（true 为暂停/待播）
+	loading    bool         // 播放地址拉取中（切歌已生效、开播或失败收敛前）；期间无音频出声，位置冻结
+	opening    bool         // 已把来源交给 mpv、它尚未确认加载完成（file-loaded）；同样无音频出声，位置冻结
+	resumeNote bool         // 待播重试后开播：等 mpv 确认加载完成再提示「已恢复播放」
+	openTimer  *time.Timer  // 等 mpv 打开新流的上限（openTimeout），加载完成即取消
+	openFails  int          // 当前曲目连续打开失败次数（只提示第一次）
+	anchor     posAnchor
 
 	gapSong  *netease.Song // 间隔中待开播的下一首
 	gapSeq   int           // 间隔定时器序号，用于丢弃切歌/点歌后的残留
@@ -394,7 +398,7 @@ func (s *Server) state() ipc.State {
 		QualitySelection: true,
 		Queue:            s.queue.Snapshot(),
 		NetRetry:         s.retrySong != nil,
-		Loading:          s.loading,
+		Loading:          s.busy(),
 		Offline:          s.client.Offline(),
 	}
 	if s.qr != nil {

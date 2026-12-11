@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"maps"
 	"math/rand/v2"
@@ -229,14 +230,17 @@ func (c *Client) call(op, apiPath string, data map[string]any) (float64, []byte,
 // maxUnreachable 是连续多少个入口在建立连接阶段失败后判定为本机不通。
 const maxUnreachable = 2
 
-// unreachable 报告错误是否发生在建立连接阶段（域名解析、TCP 连接、TLS 握手没有完成，
-// 或等待它们时超时）。这是本机不通的信号；入口服务器自身的问题（断开连接、网关错误、
-// 非 JSON 响应）不在此列，那才值得顺延到下一个入口。
+// unreachable 报告错误是否是「连不上」：域名解析、TCP 连接、TLS 握手没有完成或等待超时，
+// 以及连接建立后对方一个字节都没回就关掉（EOF）。这些都是本机或链路不通的信号（经本地
+// 代理/VPN 出网时，断网的表现正是秒级 EOF 而不是拨号错误）。入口服务器自身的问题
+// （网关错误页、非 JSON 响应）不在此列，那才值得顺延到下一个入口。
 func unreachable(err error) bool {
 	var dnsErr *net.DNSError
 	var opErr *net.OpError
 	var netErr net.Error
 	switch {
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return true
 	case errors.As(err, &dnsErr):
 		return true
 	case errors.As(err, &opErr) && opErr.Op == "dial":

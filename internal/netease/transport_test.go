@@ -103,7 +103,39 @@ func TestStopAfterTwoUnreachable(t *testing.T) {
 	}
 }
 
-// 入口自身的问题（断开连接、非 JSON 响应）不算本机不通，照常顺延到下一个入口。
+// 对方建立连接后一个字节都不回就关掉（经本地代理出网时断网的典型表现）：同样算连不上，
+// 两个入口后停止。
+func TestStopAfterTwoEOF(t *testing.T) {
+	var hosts []string
+	for range 4 {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hosts = append(hosts, "http://"+ln.Addr().String())
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				c.Close() // 立刻关闭：客户端读到 EOF
+			}
+		}()
+		t.Cleanup(func() { ln.Close() })
+	}
+	c, _ := newClient(t, true)
+	c.SetEndpoints(hosts)
+	_, err := c.UserPlaylists(1)
+	if err == nil || !strings.Contains(err.Error(), hosts[1]) || strings.Contains(err.Error(), hosts[3]) {
+		t.Fatalf("应在第二个入口后停止: %v", err)
+	}
+	if !c.Offline() {
+		t.Fatal("应标记离线")
+	}
+}
+
+// 入口自身的问题（网关错误页）不算本机不通，照常顺延到下一个入口。
 func TestServerSideFailureStillFailsover(t *testing.T) {
 	c, rec := newClient(t, true, replyStatus(502, "<html>bad gateway</html>"), replyJSON(`{"code":200,"playlist":[]}`))
 	c.SetEndpoints([]string{c.hosts[0], c.hosts[1]})

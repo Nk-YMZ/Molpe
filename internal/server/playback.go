@@ -58,6 +58,10 @@ type lyricsResult struct {
 	err    error
 }
 
+// busy 报告当前是否没有可出声的音频流：正在拉取播放地址，或已交给 mpv 但它还没确认
+// 加载完成。对外统一表现为加载中（位置冻结、不可跳转）。
+func (s *Server) busy() bool { return s.loading || s.opening }
+
 // clampDur 将 v 钳制到 [lo, hi]。
 func clampDur(v, lo, hi time.Duration) time.Duration {
 	return min(max(v, lo), hi)
@@ -77,7 +81,7 @@ func (s *Server) seekBy(delta time.Duration) {
 		s.startOffsetSeq = s.playSeq // 仅本次开播消费该定位
 		return
 	}
-	if s.loading || s.retrySong != nil {
+	if s.busy() || s.retrySong != nil {
 		return
 	}
 	cur, _ := s.anchor.get()
@@ -95,7 +99,7 @@ func (s *Server) seekTo(pos time.Duration) {
 		s.startOffsetSeq = s.playSeq
 		return
 	}
-	if s.loading || s.retrySong != nil || s.player == nil {
+	if s.busy() || s.retrySong != nil || s.player == nil {
 		return
 	}
 	pos = clampDur(pos, 0, s.playing.Song.Duration)
@@ -150,6 +154,8 @@ func (s *Server) playSong(song netease.Song) {
 	s.playSeq++
 	seq := s.playSeq
 	s.playURL = ""
+	s.opening, s.resumeNote, s.openFails = false, false, 0
+	s.stopOpenTimer()
 	s.playing = &ipc.Playing{Song: song}
 	s.anchor.set(0, true) // 加载期间位置冻结
 	s.lyrics = nil
@@ -245,19 +251,22 @@ func (s *Server) beginPlayback(seq int, song netease.Song, source, level string)
 		return
 	}
 	s.playURL = source
-	// 开播成功：清除可能存在的失败重试状态；此前处于重试流程时提示恢复。
-	recovered := s.retryAttempt > 0
+	// loadfile 被接受不等于已经在放：mpv 打开流是异步的，网络不好时可能迟迟打不开甚至
+	// 失败。在它报告 file-loaded 之前保持加载中（位置冻结、不可跳转），届时由
+	// handlePlaybackUpdate 确认；期间 mpv 报错照常进入失败重试。
+	s.opening = true
+	s.resumeNote = s.retryAttempt > 0
+	s.stopOpenTimer()
+	s.openTimer = time.AfterFunc(openTimeout, func() { s.results <- openTimeoutResult{seq: seq} })
+	// 开播：清除可能存在的失败重试状态。
 	s.cancelRetry()
 	s.lyricsAttempt = 0 // 新曲目：歌词重试计数归零
-	// 切歌时已就位：回填实际音质，并以加载时刻重置位置锚点。
+	// 切歌时已就位：回填实际音质，锚点按冻结状态重置，加载完成后再按意图位外推。
 	s.playing.Level = level
-	s.anchor.set(startOffset.Seconds(), s.paused)
+	s.anchor.set(startOffset.Seconds(), true)
 	s.publishState()
 	s.pushState()
 	s.fetchLyrics(song.ID)
-	if recovered {
-		s.pushNote("已恢复播放："+song.Name, false)
-	}
 }
 
 // fetchLyrics 异步拉取歌曲歌词。
@@ -322,7 +331,7 @@ func (s *Server) scheduleLyricsRetry(songID int64) {
 // handleLyricsRetry 歌词重试定时器到期：仍缺歌词且未切歌、未处于
 // 加载/待播重试中时重新拉取。
 func (s *Server) handleLyricsRetry(r lyricsRetryResult) {
-	if s.playing == nil || s.loading || s.retrySong != nil ||
+	if s.playing == nil || s.busy() || s.retrySong != nil ||
 		r.songID != s.playing.Song.ID || s.lyricsSongID == r.songID {
 		return
 	}
@@ -373,7 +382,7 @@ func (s *Server) setPaused(paused bool) {
 		pos, _ = s.anchor.get()
 	}
 	s.paused = paused
-	s.anchor.set(pos, paused)
+	s.anchor.set(pos, paused || s.opening) // mpv 尚未确认加载完成时锚点保持冻结
 	s.publishState()
 	s.pushState()
 }
@@ -427,6 +436,8 @@ func (s *Server) handleEnded() {
 // stopPlayback 停止播放：清空当前曲目与歌词，界面、MPRIS 与状态栏一致；
 // note 非空时作为一次性提示。
 func (s *Server) stopPlayback(note string) {
+	s.opening = false
+	s.stopOpenTimer()
 	s.playing = nil
 	s.paused = false
 	s.anchor.set(0, true)
@@ -443,6 +454,7 @@ func (s *Server) stopPlayback(note string) {
 // 间隔期间除该一次性定时器外无其他后台活动；任何播放意图（播放键/切歌/
 // 点歌）都会取消间隔立即开播。
 func (s *Server) startGap(song netease.Song) {
+	s.opening = false
 	s.gapSong = &song
 	s.gapSeq++
 	seq := s.gapSeq
@@ -490,6 +502,8 @@ func (s *Server) playGapSong() {
 // 三者一致，并安排自动重试。首次失败给出明确提示，后续重试静默进行
 // （状态栏持续显示“等待网络”），成功开播时提示恢复。
 func (s *Server) handlePlayFailure(song netease.Song, err error) {
+	s.opening, s.resumeNote = false, false
+	s.stopOpenTimer()
 	if s.player != nil {
 		if stopErr := s.player.Stop(); stopErr != nil {
 			// 播放器已不可用：关闭，重试时重建。
@@ -605,7 +619,7 @@ func (s *Server) publishState() {
 	if s.mpris == nil {
 		return
 	}
-	s.mpris.SetCanSeek(s.playing != nil && !s.loading &&
+	s.mpris.SetCanSeek(s.playing != nil && !s.busy() &&
 		s.retrySong == nil && s.gapSong == nil && s.player != nil)
 	if s.playing != nil {
 		song := s.playing.Song
@@ -621,7 +635,7 @@ func (s *Server) publishState() {
 	switch {
 	case s.playing == nil:
 		s.mpris.SetStatus("Stopped")
-	case s.loading || s.paused:
+	case s.busy() || s.paused:
 		// 加载中没有音频出声（位置冻结），与暂停一样对外报 Paused。
 		s.mpris.SetStatus("Paused")
 	default:
@@ -687,6 +701,39 @@ func (s *Server) handleMprisEvent(ev mpris.Event) {
 // playback-restart）触发，事件循环中向 mpv 查询一次。
 type playerPlaybackResult struct{ source *player.Player }
 
+// openTimeout 是等 mpv 打开新流的上限。mpv 自己要到 network-timeout（默认 60s）才报告
+// 打不开，而接口通了、音频 CDN 不通的情况并不罕见（如切换网络之后）：超时后按播放失败
+// 进入重试——重新取地址（可能落到别的 CDN 节点），并按最短间隔重试。
+const openTimeout = 15 * time.Second
+
+// openTimeoutResult mpv 打开新流超时；seq 用于丢弃切歌后的残留定时器。
+type openTimeoutResult struct{ seq int }
+
+// handleOpenTimeout mpv 没能在上限内打开当前曲目的流：结束加载中，按播放失败重试。
+// 地址已经拿到了，只是流打不开，所以退避归零按最短间隔重试；只提示第一次。
+func (s *Server) handleOpenTimeout(r openTimeoutResult) {
+	if r.seq != s.playSeq || !s.opening || s.playing == nil {
+		return
+	}
+	song := s.playing.Song
+	first := s.openFails == 0
+	s.openFails++
+	s.retryAttempt = 0
+	s.retrySong = &song // 已在重试流程里：不再给通用的「播放失败」提示
+	s.handlePlayFailure(song, errors.New("音频流打开超时"))
+	if first {
+		s.pushNote("音频流打不开（网络不稳或音频 CDN 不可达），正在重试", true)
+	}
+}
+
+// stopOpenTimer 取消打开上限定时器。
+func (s *Server) stopOpenTimer() {
+	if s.openTimer != nil {
+		s.openTimer.Stop()
+		s.openTimer = nil
+	}
+}
+
 // handlePlaybackUpdate 回填当前曲目的解码参数（仅供界面展示，不参与音质
 // 判断——音质以接口返回的等级为准），并用 mpv 的实际播放位置重置锚点。
 // 锚点校准与音质无关，是进度条与歌词同步的关键，不随解码参数的增删而移除：
@@ -700,10 +747,22 @@ func (s *Server) handlePlaybackUpdate(r playerPlaybackResult) {
 	if err != nil || info.Source != s.playURL {
 		return // 解码参数尚未就绪，或事件属于已被替换的旧流
 	}
+	// mpv 确认当前来源已加载：加载中结束，按意图位重置锚点开始外推。
+	opened := s.opening
+	s.opening = false
 	s.localFailures = 0 // 成功出声：本地歌曲的连续失败计数归零
+	s.openFails = 0
+	s.stopOpenTimer()
 	s.playing.Codec, s.playing.SampleFormat, s.playing.SampleRate = info.Codec, info.Format, info.SampleRate
 	if pos, err := s.player.Position(); err == nil {
 		s.anchor.set(pos, s.paused)
 	}
+	if opened {
+		s.publishState() // 加载中结束：MPRIS 的播放状态与可跳转标记随之更新
+	}
 	s.pushState()
+	if opened && s.resumeNote {
+		s.resumeNote = false
+		s.pushNote("已恢复播放："+s.playing.Song.Name, false)
+	}
 }

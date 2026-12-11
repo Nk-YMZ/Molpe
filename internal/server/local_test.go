@@ -57,6 +57,10 @@ func TestLocalPlaylist(t *testing.T) {
 		}
 	}()
 	s.playSong(missing)
+	// loadfile 被接受不等于在放：mpv 确认加载完成之前对外保持加载中（位置冻结、不可跳转）。
+	if !s.state().Loading {
+		t.Fatal("mpv 确认加载前应保持加载中")
+	}
 
 	// 依次处理结果，直到可播的那首加载完成、等级与歌词回填、目录重扫完成。
 	deadline := time.Now().Add(15 * time.Second)
@@ -81,8 +85,8 @@ func TestLocalPlaylist(t *testing.T) {
 	if !played || !info || !lyrics || !rescanned {
 		t.Fatalf("本地播放链路未在时限内完成: played=%v info=%v lyrics=%v rescanned=%v", played, info, lyrics, rescanned)
 	}
-	if s.playing == nil || s.playing.Song.Path != source || s.playing.Level != "hires" || s.loading || s.retrySong != nil {
-		t.Fatalf("应跳过缺失文件并开播存在的文件: %+v", s.playing)
+	if s.playing == nil || s.playing.Song.Path != source || s.playing.Level != "hires" || s.state().Loading || s.retrySong != nil {
+		t.Fatalf("应跳过缺失文件并开播存在的文件，加载完成后不再是加载中: %+v loading=%v opening=%v", s.playing, s.loading, s.opening)
 	}
 	if len(s.lyrics) != 1 || s.lyrics[0].Text != "你好" || s.lyricsSongID != songs[0].ID {
 		t.Fatalf("歌词应来自文件: %+v", s.lyrics)

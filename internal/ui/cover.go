@@ -47,6 +47,17 @@ func coverRequestURL(address string) (*url.URL, error) {
 	return u, nil
 }
 
+// coverClient 封面专用客户端：不复用连接、整个请求限时。默认客户端会把网络变化前留下的
+// 空闲连接拿来复用，请求排在失效连接上直到超时，表现就是封面转圈很久才报错。
+var coverClient = &http.Client{
+	Timeout: 10 * time.Second,
+	Transport: &http.Transport{
+		Proxy:               http.ProxyFromEnvironment,
+		DisableKeepAlives:   true,
+		TLSHandshakeTimeout: 5 * time.Second,
+	},
+}
+
 // fetchCoverBytes 取回封面图片字节：file 地址读本地文件，其余走 HTTP。
 func fetchCoverBytes(ctx context.Context, u *url.URL) ([]byte, error) {
 	if u.Scheme == "file" {
@@ -64,8 +75,11 @@ func fetchCoverBytes(ctx context.Context, u *url.URL) ([]byte, error) {
 		return nil, err
 	}
 	req.Header.Set("Referer", "https://music.163.com/")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := coverClient.Do(req)
 	if err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return nil, errors.New("封面服务器无响应（网络不稳或图片 CDN 不可达）")
+		}
 		var requestErr *url.Error
 		if errors.As(err, &requestErr) {
 			err = requestErr.Err

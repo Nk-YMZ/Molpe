@@ -168,6 +168,35 @@ func TestPlayerErrorConvergence(t *testing.T) {
 	}
 }
 
+// mpv 打开新流期间报告错误（如网络刚恢复时流打不开）：这是当前流自己的失败，
+// 不能当作旧流的残留事件丢掉，应进入待播重试。
+func TestOpeningFailureRetries(t *testing.T) {
+	s := &Server{client: testClient(t), queue: queue.New(nil, queue.ModeLoop, queue.Options{}), quality: "lossless", results: make(chan any, 1)}
+	s.playing = &ipc.Playing{Song: netease.Song{ID: 1, Name: "歌"}}
+	s.opening, s.paused = true, false
+	s.handlePlayerError()
+	if s.retrySong == nil || s.opening || !s.state().NetRetry {
+		t.Fatalf("打开期间的错误应进入重试并结束加载中: retry=%v opening=%v", s.retrySong != nil, s.opening)
+	}
+	s.cancelRetry()
+}
+
+// mpv 打开新流超过上限：结束加载中，按播放失败以最短间隔重试；切歌后的残留定时器丢弃。
+func TestOpenTimeoutRetries(t *testing.T) {
+	s := &Server{client: testClient(t), queue: queue.New(nil, queue.ModeLoop, queue.Options{}), quality: "lossless", results: make(chan any, 1)}
+	s.playing = &ipc.Playing{Song: netease.Song{ID: 1, Name: "歌"}}
+	s.opening, s.paused, s.playSeq, s.retryAttempt = true, false, 3, 4
+	s.handleOpenTimeout(openTimeoutResult{seq: 2}) // 残留
+	if !s.opening || s.retrySong != nil {
+		t.Fatal("过期定时器不应生效")
+	}
+	s.handleOpenTimeout(openTimeoutResult{seq: 3})
+	if s.opening || s.state().Loading || s.retrySong == nil || s.retryAttempt != 1 || !s.state().NetRetry {
+		t.Fatalf("打开超时应结束加载中并以最短间隔重试: opening=%v retry=%v attempt=%d", s.opening, s.retrySong != nil, s.retryAttempt)
+	}
+	s.cancelRetry()
+}
+
 // TestPlayerExitedRecovery mpv 进程异常退出：播放中接入待播重试管道，
 // 已暂停时仅清理（下次播放重建）。
 func TestPlayerExitedRecovery(t *testing.T) {

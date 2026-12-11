@@ -267,6 +267,8 @@ func (s *Server) handleResult(res any) {
 		s.handlePlaybackUpdate(r)
 	case playerErrorResult:
 		s.handlePlayerError()
+	case openTimeoutResult:
+		s.handleOpenTimeout(r)
 	case mprisSeekResult:
 		s.seekBy(time.Duration(r.offsetMicros) * time.Microsecond)
 	case mprisSetPositionResult:
