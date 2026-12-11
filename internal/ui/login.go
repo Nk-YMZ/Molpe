@@ -1,11 +1,13 @@
-// 登录页：终端二维码。二维码会话由后端持有并轮询，本页只负责把二维码 URL 渲染为
-// 字符画并维护状态行的帧动画；离开本页后定时器消息不再送达，动画自然停止。
+// 登录页：终端二维码。按 L 进入时后端才创建二维码会话并轮询，本页只负责把二维码
+// URL 渲染为字符画并维护状态行的帧动画；返回时会话即取消，定时器消息不再送达，动画
+// 自然停止。登录成功后自动返回上一级。
 
 package ui
 
 import (
 	"time"
 
+	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 	"github.com/skip2/go-qrcode"
 
@@ -43,9 +45,11 @@ func qrChanged(prev, cur *ipc.QRStatus) bool {
 	return prev.URL != cur.URL || prev.Code != cur.Code
 }
 
-// update 处理本页自己的消息：二维码字符画渲染结果与帧动画定时器。
+// update 处理本页自己的消息：页面按键、二维码字符画渲染结果与帧动画定时器。
 func (s *loginScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
+	case tea.KeyPressMsg:
+		return s.handleKey(m, msg)
 	case qrArtMsg:
 		if msg.url == s.renderedURL {
 			s.art = msg.art
@@ -62,8 +66,23 @@ func (s *loginScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 	return nil
 }
 
-// stateApplied 二维码会话变化时更新状态文案，内容变化时异步重新渲染字符画。
+// handleKey 处理页面专属按键：b/esc 返回上一级并取消二维码会话。
+// r 走壳的全局刷新，本页的 reload 随之重建二维码。
+func (s *loginScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
+	if key.Matches(msg, m.keys.Back) {
+		m.pop()
+		_ = m.srv.Send(ipc.TLoginCancel, nil)
+	}
+	return nil
+}
+
+// stateApplied 登录成功（账号出现）时自动返回上一级并重拉其数据；
+// 否则按二维码会话变化更新状态文案，内容变化时异步重新渲染字符画。
 func (s *loginScreen) stateApplied(m *Model, prev, cur ipc.State) tea.Cmd {
+	if cur.Account != nil {
+		m.pop()
+		return m.current().reload(m)
+	}
 	if !qrChanged(prev.QR, cur.QR) {
 		return nil
 	}
@@ -107,7 +126,11 @@ func (s *loginScreen) scheduleTick(m *Model) tea.Cmd {
 	return tea.Tick(loginFrameInterval, func(time.Time) tea.Msg { return loginTickMsg{} })
 }
 
-func (s *loginScreen) reload(*Model) tea.Cmd { return nil } // 登录页没有可重拉的数据
+// reload 全局刷新（r）时让后端重建二维码（会话仍有效时原样推送）。
+func (s *loginScreen) reload(m *Model) tea.Cmd {
+	_ = m.srv.Send(ipc.TLoginStart, nil)
+	return nil
+}
 
 func (s *loginScreen) body(*Model) bodyView {
 	return bodyView{kind: bodyLogin, login: loginView{art: s.art, status: s.status, frame: s.frame}}

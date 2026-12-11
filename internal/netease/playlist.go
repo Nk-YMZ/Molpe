@@ -16,7 +16,8 @@ type Playlist struct {
 	ID         int64
 	Name       string
 	TrackCount int
-	Created    bool // true 为用户创建，false 为用户收藏
+	Created    bool   // true 为用户创建，false 为用户收藏
+	Dir        string // 本地歌单的目录（非空即为本地歌单，ID 由目录路径哈希得到）
 }
 
 // UserPlaylists 获取用户创建与收藏的歌单。
@@ -65,9 +66,10 @@ type Song struct {
 	AlbumID     int64  // 专辑 ID，供按专辑补全信息使用
 	CoverURL    string // 专辑封面地址（统一为 https），供封面显示与 MPRIS 使用
 	Duration    time.Duration
-	TrackNumber int   // 专辑内音轨序号（接口未给出时为 0）
-	DiscNumber  int   // 碟号（接口未给出时为 0）
-	PublishTime int64 // 发行时间（毫秒时间戳，未给出时为 0）
+	TrackNumber int    // 专辑内音轨序号（接口未给出时为 0）
+	DiscNumber  int    // 碟号（接口未给出时为 0）
+	PublishTime int64  // 发行时间（毫秒时间戳，未给出时为 0）
+	Path        string // 本地文件路径（非空即为本地歌曲：播放不访问网络，ID 由路径哈希得到）
 }
 
 // songDetailJSON 是歌曲对象的公共字段：歌单详情的 tracks[] 与歌曲详情接口的

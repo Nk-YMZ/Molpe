@@ -12,25 +12,26 @@ import (
 	"testing"
 	"time"
 
+	"molpe/internal/library"
 	"molpe/internal/netease"
 )
 
 // buildFLAC 拼一个最小 FLAC 字节流：STREAMINFO + 给定 Vorbis 评论 + 填充 + 假音频帧。
 func buildFLAC(vendor string, fields [][2]string) []byte {
 	var b bytes.Buffer
-	b.Write(flacMagic)
-	blocks := []metaBlock{
-		{blockStreamInfo, make([]byte, 34)},
-		{blockVorbisComment, buildVorbisComment(vendor, fields)},
-		{blockPadding, make([]byte, 100)},
+	b.Write([]byte("fLaC"))
+	blocks := []library.Block{
+		{Type: library.BlockStreamInfo, Data: make([]byte, 34)},
+		{Type: library.BlockVorbisComment, Data: buildVorbisComment(vendor, fields)},
+		{Type: library.BlockPadding, Data: make([]byte, 100)},
 	}
 	for i, bl := range blocks {
-		h := [4]byte{bl.typ, byte(len(bl.data) >> 16), byte(len(bl.data) >> 8), byte(len(bl.data))}
+		h := [4]byte{bl.Type, byte(len(bl.Data) >> 16), byte(len(bl.Data) >> 8), byte(len(bl.Data))}
 		if i == len(blocks)-1 {
 			h[0] |= 0x80
 		}
 		b.Write(h[:])
-		b.Write(bl.data)
+		b.Write(bl.Data)
 	}
 	b.WriteString("FRAMES")
 	return b.Bytes()
@@ -58,7 +59,7 @@ func TestWriteTagged(t *testing.T) {
 	}
 	// 末块标志正确时，读完元数据后剩下的应正好是音频帧。
 	r := bytes.NewReader(out.Bytes())
-	blocks, err := readMetaBlocks(r)
+	blocks, err := library.ReadBlocks(r, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,25 +68,25 @@ func TestWriteTagged(t *testing.T) {
 	}
 	var types []byte
 	for _, b := range blocks {
-		types = append(types, b.typ)
+		types = append(types, b.Type)
 	}
-	if !bytes.Equal(types, []byte{blockStreamInfo, blockVorbisComment, blockPicture, blockPadding}) {
+	if !bytes.Equal(types, []byte{library.BlockStreamInfo, library.BlockVorbisComment, library.BlockPicture, library.BlockPadding}) {
 		t.Fatalf("块序列不对: %v", types)
 	}
 	// 旧标签被替换、厂商串沿用、多位艺术家各一条。
-	got, err := parseVorbisComment(blocks[1].data)
+	got, err := library.ParseComments(blocks[1].Data)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != len(fields) || tagValue(got, "TITLE") != "歌名" || tagValue(got, "ARTIST") != "A" || got[2][1] != "B" {
+	if len(got) != len(fields) || library.Comment(got, "TITLE") != "歌名" || library.Comment(got, "ARTIST") != "A" || got[2][1] != "B" {
 		t.Fatalf("标签不对: %v", got)
 	}
-	if !bytes.Contains(blocks[1].data, []byte("reference libFLAC 1.3.2")) {
-		t.Fatalf("厂商串应沿用原文件: %q", blocks[1].data[:30])
+	if !bytes.Contains(blocks[1].Data, []byte("reference libFLAC 1.3.2")) {
+		t.Fatalf("厂商串应沿用原文件: %q", blocks[1].Data[:30])
 	}
-	typ, mimeLen, _, w, h, depth, colors, dataLen := pictureFields(blocks[2].data)
-	if typ != 3 || string(blocks[2].data[8:8+mimeLen]) != "image/png" || w != 3 || h != 2 || depth != 32 || colors != 0 || dataLen != img.Len() {
-		t.Fatalf("封面块不对: 类型 %d mime %q %d×%d 色深 %d 色彩数 %d 数据 %d/%d", typ, blocks[2].data[8:8+mimeLen], w, h, depth, colors, dataLen, img.Len())
+	typ, mimeLen, _, w, h, depth, colors, dataLen := pictureFields(blocks[2].Data)
+	if typ != 3 || string(blocks[2].Data[8:8+mimeLen]) != "image/png" || w != 3 || h != 2 || depth != 32 || colors != 0 || dataLen != img.Len() {
+		t.Fatalf("封面块不对: 类型 %d mime %q %d×%d 色深 %d 色彩数 %d 数据 %d/%d", typ, blocks[2].Data[8:8+mimeLen], w, h, depth, colors, dataLen, img.Len())
 	}
 
 	// 落盘后 ExistingSongs 能按内嵌歌曲 ID 建索引；没有歌曲 ID 的文件不入索引。
@@ -95,10 +96,10 @@ func TestWriteTagged(t *testing.T) {
 	if idx := ExistingSongs(dir); len(idx) != 1 || idx[42] != "x.flac" {
 		t.Fatalf("已有歌曲索引不对: %v", idx)
 	}
-	if _, err := readMetaBlocks(bytes.NewReader([]byte("RIFF...."))); err == nil {
+	if _, err := library.ReadBlocks(bytes.NewReader([]byte("RIFF....")), nil); err == nil {
 		t.Fatal("非 FLAC 应报错")
 	}
-	if _, err := parseVorbisComment([]byte{1, 0, 0, 0}); err == nil {
+	if _, err := library.ParseComments([]byte{1, 0, 0, 0}); err == nil {
 		t.Fatal("截断的评论块应报错")
 	}
 	// 没有封面时不写 PICTURE 块，也没有填充以外的多余块。
@@ -106,7 +107,7 @@ func TestWriteTagged(t *testing.T) {
 	if err := writeTagged(&out, bytes.NewReader(src), fields, nil, ""); err != nil {
 		t.Fatal(err)
 	}
-	if blocks, _ = readMetaBlocks(bytes.NewReader(out.Bytes())); len(blocks) != 3 || blocks[2].typ != blockPadding {
+	if blocks, _ = library.ReadBlocks(bytes.NewReader(out.Bytes()), nil); len(blocks) != 3 || blocks[2].Type != library.BlockPadding {
 		t.Fatalf("无封面时的块序列不对: %d 块", len(blocks))
 	}
 }

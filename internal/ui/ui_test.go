@@ -1,6 +1,10 @@
 package ui
 
 import (
+	"bufio"
+	"errors"
+	"net"
+	"path/filepath"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
@@ -9,21 +13,82 @@ import (
 	"molpe/internal/netease"
 )
 
-// 页面栈的基本流转：未登录进登录页；登录后进一级菜单；回车进二级菜单、返回回到一级；
-// 登录态失效时从任何页面回到登录页。
+// 页面栈的基本流转：不论登录态都进一级菜单（本地歌单不依赖网络）；L 进登录页、esc 返回
+// 并取消二维码会话；登录成功自动返回并重拉；回车进二级菜单、返回回到一级；登录态结论
+// 变化时一级菜单重拉。
 func TestNavigation(t *testing.T) {
-	m := Model{keys: defaultKeyMap(), stack: []screen{checkingScreen{}}}
-	_ = m.applyState(ipc.State{Checked: true})
-	if !m.onLogin() {
-		t.Fatal("未登录应进入登录页")
+	// 假后端：握手给空快照，收下的命令放进通道供断言。
+	sock := filepath.Join(t.TempDir(), "x")
+	listener, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
 	}
-	_ = m.applyState(ipc.State{Checked: true, Account: &netease.Account{ID: 1}})
+	defer listener.Close()
+	commands := make(chan ipc.Message, 4)
+	go func() {
+		conn, err := listener.Accept()
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		_ = ipc.Encode(conn, ipc.NewMessage(0, ipc.TState, ipc.State{}))
+		r := bufio.NewReader(conn)
+		for {
+			msg, err := ipc.Decode(r)
+			if err != nil {
+				return
+			}
+			commands <- msg
+		}
+	}()
+	client, _, err := ipc.Dial(sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	m := Model{srv: client, keys: defaultKeyMap(), stack: []screen{checkingScreen{}}, width: 100, height: 30}
+	_ = m.applyState(ipc.State{Checked: true})
 	lists, ok := m.current().(*playlistsScreen)
 	if !ok || !lists.loading {
-		t.Fatal("登录后应进入一级菜单并开始加载歌单")
+		t.Fatal("首份快照后应进入一级菜单并开始加载，不等登录")
+	}
+	// 未登录：本地歌单照样列出，在线部分不可用的原因显示在列表上方。
+	m2, _ := m.Update(playlistsFetchedMsg{playlists: []netease.Playlist{{ID: 9, Name: "本地", Dir: "/tmp/x"}}, err: errors.New("未登录")})
+	m = m2.(Model)
+	lists = m.current().(*playlistsScreen)
+	if lists.loading || lists.err == nil || lists.list.Len() != 1 || lists.body(&m).note == "" {
+		t.Fatalf("未登录时应列出本地歌单并提示在线部分不可用: %+v", lists)
+	}
+	// L 进登录页（后端收到 login_start）；esc 返回并取消会话（收到 login_cancel）。
+	_ = m.handleKey(qualityKey('L'))
+	if !m.onLogin() || len(m.stack) != 2 {
+		t.Fatal("L 应进入登录页")
+	}
+	if msg := <-commands; msg.Type != ipc.TLoginStart {
+		t.Fatalf("进入登录页应创建二维码会话: %v", msg.Type)
+	}
+	_ = m.handleKey(qualityKey(tea.KeyEscape))
+	if m.current() != lists {
+		t.Fatal("登录页返回应回到一级菜单")
+	}
+	if msg := <-commands; msg.Type != ipc.TLoginCancel {
+		t.Fatalf("离开登录页应取消二维码会话: %v", msg.Type)
+	}
+	// 登录成功：登录页自动返回，一级菜单重拉。
+	m.push(&loginScreen{})
+	_ = m.applyState(ipc.State{Checked: true, Account: &netease.Account{ID: 1}})
+	if m.current() != lists || !lists.loading {
+		t.Fatal("登录成功应自动返回并重拉歌单")
 	}
 	lists.loading = false
 	lists.list.SetItems([]netease.Playlist{{ID: 1, Name: "歌单"}})
+	// 登录态失效（账号消失）：一级菜单重拉，在线部分随之撤下。
+	_ = m.applyState(ipc.State{Checked: true})
+	if !lists.loading {
+		t.Fatal("登录态结论变化时一级菜单应重拉")
+	}
+	lists.loading = false
 	_ = m.handleKey(qualityKey(tea.KeyEnter))
 	songs, ok := m.current().(*songsScreen)
 	if !ok || songs.playlist.ID != 1 || !songs.loading || len(m.stack) != 2 {
@@ -32,11 +97,6 @@ func TestNavigation(t *testing.T) {
 	_ = m.handleKey(qualityKey(tea.KeyEscape))
 	if m.current() != lists || len(m.stack) != 1 {
 		t.Fatal("返回应回到一级菜单")
-	}
-	m.push(songs)
-	_ = m.applyState(ipc.State{Checked: true})
-	if !m.onLogin() || len(m.stack) != 1 {
-		t.Fatal("登录态失效应从任何页面回到登录页")
 	}
 }
 

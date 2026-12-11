@@ -29,6 +29,9 @@ const (
 	TLyrics    Type = "lyrics"    // 当前曲目歌词（LyricsMsg）
 	TPlaylists Type = "playlists" // 歌单列表响应（PlaylistsMsg）
 	TSongs     Type = "songs"     // 歌单歌曲响应（SongsMsg）
+	// TPlaylistChanged 本地歌单内容变化（PlaylistChangedMsg）：目录重新扫描后队列里的
+	// 歌单已更新，正在显示该歌单的页面应重拉列表。
+	TPlaylistChanged Type = "playlist_changed"
 )
 
 // 客户端→服务端。
@@ -47,6 +50,8 @@ const (
 	TRefresh      Type = "refresh"       // 全局刷新：后端重新对齐所有状态（无载荷）
 	TSetTheme     Type = "set_theme"     // 同步主题选择（ThemeCmd）
 	TSetQuality   Type = "set_quality"   // 切换音质偏好（QualityCmd）
+	TLoginStart   Type = "login_start"   // 进入登录页：创建二维码会话（无载荷）
+	TLoginCancel  Type = "login_cancel"  // 离开登录页：取消二维码会话并停止轮询（无载荷）
 	TShutdown     Type = "shutdown"      // 完全退出：停止播放并结束后端
 )
 
@@ -105,7 +110,8 @@ type LyricsMsg struct {
 	Err    string              `json:"err,omitempty"`
 }
 
-// PlaylistsMsg 是歌单列表响应。
+// PlaylistsMsg 是歌单列表响应：Playlists 为在线歌单（已登录时）与本地歌单（Dir 非空），
+// Err 是在线部分失败的原因（未登录或网络错误）；本地歌单不受影响。
 type PlaylistsMsg struct {
 	Playlists []netease.Playlist `json:"playlists"`
 	Err       string             `json:"err,omitempty"`
@@ -116,6 +122,11 @@ type SongsMsg struct {
 	PlaylistID int64          `json:"playlist_id"`
 	Songs      []netease.Song `json:"songs"`
 	Err        string         `json:"err,omitempty"`
+}
+
+// PlaylistChangedMsg 通知某个本地歌单的目录已重新扫描、队列里的歌单已随之更新。
+type PlaylistChangedMsg struct {
+	PlaylistID int64 `json:"playlist_id"`
 }
 
 // PlaySongCmd 点歌：Playlist 为该曲所在歌单的身份，Songs 为其完整曲目。服务端据以
@@ -157,9 +168,9 @@ type RemoveCmd struct {
 	Index   int    `json:"index"`
 }
 
-// GetSongsCmd 拉取指定歌单的歌曲。
+// GetSongsCmd 拉取指定歌单的歌曲：在线歌单按 ID 请求接口，本地歌单（Dir 非空）扫描目录。
 type GetSongsCmd struct {
-	PlaylistID int64 `json:"playlist_id"`
+	Playlist netease.Playlist `json:"playlist"`
 }
 
 // ThemeCmd 同步前端选择的主题名（由后端随配置统一落盘）。

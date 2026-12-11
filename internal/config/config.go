@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const appName = "molpe"
@@ -47,6 +48,9 @@ type Config struct {
 	SongGap int `json:"song_gap,omitempty"`
 	// Theme 主题名；内置 default/ember，其他名称对应扩展目录 themes/<name>.json；空使用默认主题。
 	Theme string `json:"theme,omitempty"`
+	// LocalDirs 本地歌单的根目录列表：每个含 FLAC 文件的子目录作为一个歌单，离线可播；
+	// 支持 ~ 前缀。修改后重新启动程序生效。
+	LocalDirs []string `json:"local_dirs,omitempty"`
 }
 
 const (
@@ -83,6 +87,7 @@ func DefaultConfig() Config {
 		RandomNoRepeat:   defaultRandomNoRepeat,
 		SongGap:          defaultSongGap,
 		Theme:            defaultTheme,
+		LocalDirs:        []string{},
 	}
 }
 
@@ -157,6 +162,30 @@ func (c Config) EffectiveSongGap() int {
 	return c.SongGap
 }
 
+// EffectiveLocalDirs 返回展开 ~ 后的本地歌单根目录列表（去重，保持顺序）。
+func (c Config) EffectiveLocalDirs() []string {
+	var dirs []string
+	seen := map[string]bool{}
+	for _, d := range c.LocalDirs {
+		if d = strings.TrimSpace(d); d == "" {
+			continue
+		}
+		if d == "~" || strings.HasPrefix(d, "~/") {
+			if home, err := os.UserHomeDir(); err == nil {
+				d = filepath.Join(home, strings.TrimPrefix(d, "~"))
+			}
+		}
+		if abs, err := filepath.Abs(d); err == nil {
+			d = abs
+		}
+		if !seen[d] {
+			seen[d] = true
+			dirs = append(dirs, d)
+		}
+	}
+	return dirs
+}
+
 // effectiveGap 校验界面区块间距：null 或越界回退默认值，0 是合法的紧凑间距。
 func effectiveGap(v *int) int {
 	if v == nil || *v < 0 || *v > maxSectionGap {
@@ -200,6 +229,7 @@ type configHelp struct {
 	RandomNoRepeat   string `json:"random_no_repeat"`
 	SongGap          string `json:"song_gap"`
 	Theme            string `json:"theme"`
+	LocalDirs        string `json:"local_dirs"`
 }
 
 // configFileData 是写入磁盘的完整配置模板。字段不使用 omitempty，确保新建文件
@@ -219,6 +249,7 @@ type configFileData struct {
 	RandomNoRepeat   int        `json:"random_no_repeat"`
 	SongGap          int        `json:"song_gap"`
 	Theme            string     `json:"theme"`
+	LocalDirs        []string   `json:"local_dirs"`
 }
 
 func newConfigFileData(cfg Config) configFileData {
@@ -241,6 +272,7 @@ func newConfigFileData(cfg Config) configFileData {
 			RandomNoRepeat:   "随机播放回避窗口：不与最近多少首已播放歌曲重复；整数，范围：0-100，0 表示完全随机；只统计当前歌单内的历史并按歌曲去重，超过歌单长度时自动收敛；修改后重启生效",
 			SongGap:          "相邻两首歌之间的静默间隔秒数；整数，范围：0-600，0 表示连播；间隔中按播放/切歌键立即开播；修改后重启生效",
 			Theme:            "主题名称；内置值：default、ember；其他字符串对应扩展目录 themes/<名称>.json",
+			LocalDirs:        "本地歌单的根目录列表（字符串数组，支持 ~）：每个含 FLAC 文件的子目录作为一个歌单显示在歌单页，播放时不访问网络，歌词与封面取自文件；修改后重启生效",
 		},
 		Quality:          cfg.Quality,
 		AutoPlay:         cfg.AutoPlay,
@@ -255,6 +287,7 @@ func newConfigFileData(cfg Config) configFileData {
 		RandomNoRepeat:   cfg.EffectiveRandomNoRepeat(),
 		SongGap:          cfg.EffectiveSongGap(),
 		Theme:            theme,
+		LocalDirs:        cfg.LocalDirs,
 	}
 }
 

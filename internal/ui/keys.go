@@ -28,6 +28,7 @@ type keyMap struct {
 	Theme      key.Binding // 主题选择弹窗
 	Quality    key.Binding // 音质选择弹窗
 	Help       key.Binding // 快捷键说明弹窗
+	Login      key.Binding // 进入登录页（二维码会话只在登录页开着期间存在）
 	Detach     key.Binding // 转入后台：关闭界面，后端继续播放
 	Quit       key.Binding
 }
@@ -58,6 +59,7 @@ func defaultKeyMap() keyMap {
 		Theme:      key.NewBinding(key.WithKeys("t"), key.WithHelp("t", "主题")),
 		Quality:    key.NewBinding(key.WithKeys("a"), key.WithHelp("a", "音质")),
 		Help:       key.NewBinding(key.WithKeys("?"), key.WithHelp("?", "帮助")),
+		Login:      key.NewBinding(key.WithKeys("L"), key.WithHelp("L", "登录")),
 		Detach:     key.NewBinding(key.WithKeys("Q"), key.WithHelp("Q", "后台")),
 		Quit:       key.NewBinding(key.WithKeys("q", "ctrl+c"), key.WithHelp("q", "退出")),
 	}
@@ -79,7 +81,7 @@ type helpGroup struct {
 // 帮助文本。新增按键时按归属加进对应分组即可（成对的键只列带帮助文本的那个）。
 func (km keyMap) helpGroups() []helpGroup {
 	return []helpGroup{
-		{"通用", []key.Binding{km.Help, km.Quit, km.Detach, km.Refresh, km.VolumeUp, km.Quality, km.Theme}},
+		{"通用", []key.Binding{km.Help, km.Quit, km.Detach, km.Refresh, km.VolumeUp, km.Quality, km.Theme, km.Login}},
 		{"播放", []key.Binding{km.Toggle, km.Prev, km.SeekBack, km.ModeCycle, km.PlayNext, km.Queue, km.Delete}},
 		{"浏览", []key.Binding{km.Up, km.Down, km.Top, km.Bottom, km.Enter, km.Back}},
 	}

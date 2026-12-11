@@ -53,14 +53,14 @@ func (c *Client) LyricLines(id int64) (orig, trans []LyricLine, err error) {
 	if err := json.Unmarshal(body, &resp); err != nil {
 		return nil, nil, fmt.Errorf("解析歌曲 %d 歌词失败: %w", id, err)
 	}
-	return parseLRC(resp.LRC.Lyric), parseLRC(resp.TLyric.Lyric), nil
+	return ParseLRC(resp.LRC.Lyric), ParseLRC(resp.TLyric.Lyric), nil
 }
 
 // lrcTimeRE 匹配 LRC 时间戳，如 [01:23.45]。
 var lrcTimeRE = regexp.MustCompile(`\[(\d+):(\d+(?:\.\d+)?)\]`)
 
-// parseLRC 解析 LRC 文本为按时间排序的歌词行；跳过元数据标签与空文本行。
-func parseLRC(lrc string) []LyricLine {
+// ParseLRC 解析 LRC 文本（导出供本地歌词文件复用）为按时间排序的歌词行；跳过元数据标签与空文本行。
+func ParseLRC(lrc string) []LyricLine {
 	var lines []LyricLine
 	for _, raw := range strings.Split(lrc, "\n") {
 		matches := lrcTimeRE.FindAllStringSubmatchIndex(raw, -1)

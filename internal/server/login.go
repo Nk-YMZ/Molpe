@@ -54,9 +54,9 @@ func (s *Server) checkLogin(startup bool) {
 }
 
 // handleLogin 处理登录态查询结果。网络错误与“确认未登录”严格区分：
-// 查询失败保留现有登录态（仅提示），只有确认未登录才清除账号；
-// 确认未登录且无可用二维码会话（无会话或已过期）时自动重建，
-// 覆盖启动与全局刷新两个入口。确认已登录且有当前曲目时收尾：
+// 查询失败保留现有登录态（仅提示），只有确认未登录才清除账号。
+// 二维码会话只在用户进入登录页时创建（见 startLogin），这里不自动弹出，
+// 用户可能是故意离线使用。确认已登录且有当前曲目时收尾：
 // 启动时按配置自动续播，否则为尚无歌词的待播曲目补拉歌词。
 func (s *Server) handleLogin(r loginResult) {
 	s.checked = true
@@ -75,9 +75,6 @@ func (s *Server) handleLogin(r loginResult) {
 	if r.startup && s.account != nil {
 		log.Printf("已登录（%s）", s.client.SessionInfo())
 	}
-	if s.account == nil && (s.qr == nil || s.qrCode == netease.QRCodeExpired) {
-		s.newQR()
-	}
 	s.pushState()
 	if s.account == nil || s.playing == nil {
 		return
@@ -95,7 +92,25 @@ func (s *Server) handleLogin(r loginResult) {
 	}
 }
 
-// newQR 生成新的登录二维码（确认未登录后自动创建，含过期重建）。
+// startLogin 进入登录页：没有进行中的二维码会话（或已过期）时创建；轮询只在
+// 登录页开着期间运行，离开时由 cancelLogin 结束。
+func (s *Server) startLogin() {
+	if s.qr == nil || s.qrCode == netease.QRCodeExpired {
+		s.newQR()
+		return
+	}
+	s.pushState()
+}
+
+// cancelLogin 离开登录页：结束二维码会话并停止轮询，之后不再有任何登录相关的网络活动。
+func (s *Server) cancelLogin() {
+	s.stopQRPoll()
+	s.qr = nil
+	s.qrSeq++
+	s.pushState()
+}
+
+// newQR 生成新的登录二维码并开始轮询（进入登录页或会话过期后按 r 刷新时调用）。
 func (s *Server) newQR() {
 	s.qrSeq++
 	seq := s.qrSeq

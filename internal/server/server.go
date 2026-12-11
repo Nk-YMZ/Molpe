@@ -20,6 +20,7 @@ import (
 
 	"molpe/internal/config"
 	"molpe/internal/ipc"
+	"molpe/internal/library"
 	"molpe/internal/mpris"
 	"molpe/internal/netease"
 	"molpe/internal/player"
@@ -37,10 +38,11 @@ const qrPollInterval = 2 * time.Second
 
 // Server 是播放守护进程本体。
 type Server struct {
-	cfg    config.Config
-	cfgErr error // 非空表示配置加载失败：按默认配置运行，退出时不写回
-	dirs   config.Dirs
-	client *netease.Client
+	cfg     config.Config
+	cfgErr  error // 非空表示配置加载失败：按默认配置运行，退出时不写回
+	dirs    config.Dirs
+	client  *netease.Client
+	library *library.Library // 本地曲库（配置的目录列表），离线播放的数据来源
 
 	quality  string // 归一化后的音质偏好
 	volume   int    // 音量百分比（0-100）
@@ -81,7 +83,11 @@ type Server struct {
 	qrSeq   int              // 二维码会话序号，用于丢弃过期轮询结果
 	qrTimer *time.Timer      // 轮询定时器，会话结束时停止
 
-	playSeq int // 播放地址请求序号，用于丢弃过期响应
+	playSeq int // 播放请求序号，用于丢弃过期响应（取址结果、本地歌曲的封面与等级）
+
+	localFailures int    // 本地歌曲连续播放失败次数（成功开播即归零）
+	rescanning    bool   // 当前歌单的目录正在重新扫描
+	localCover    string // 为本地歌曲导出的封面文件（切歌时删除上一个）
 
 	lyricsSongID  int64
 	lyrics        []netease.LyricLine // 当前曲目歌词缓存，供重连的前端直接下发
@@ -126,6 +132,7 @@ func New(dirs config.Dirs) (*Server, error) {
 		return nil, err
 	}
 	s.client = client
+	s.library = library.New(cfg.EffectiveLocalDirs())
 	s.anchor.set(0, true)
 	s.queue = queue.New(nil, queue.ModeLoop, queue.Options{RandomNoRepeat: cfg.EffectiveRandomNoRepeat()})
 	s.restoreQueue()
@@ -328,7 +335,8 @@ func (s *Server) handleConn(conn net.Conn) {
 	}
 }
 
-// detachClient 清除当前前端连接。
+// detachClient 清除当前前端连接；登录页随之消失，二维码会话与轮询一并结束，
+// 后台不留任何登录相关的网络活动。
 func (s *Server) detachClient() {
 	if s.conn != nil {
 		s.conn.Close()
@@ -336,6 +344,9 @@ func (s *Server) detachClient() {
 		s.connW = nil
 	}
 	s.connGone = nil
+	if s.qr != nil {
+		s.cancelLogin()
+	}
 }
 
 // push 向当前前端发送消息；无连接时静默丢弃。仅在事件循环中调用。

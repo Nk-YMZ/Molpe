@@ -92,6 +92,7 @@ type Glyphs struct {
 	Notes           string `json:"notes"`             // 状态栏的播放指示：一小撮音符，一个字符一列，播放中在歌名上方上下跳动；留空则静态显示 Playing
 	PlaylistCreated string `json:"playlist_created"`  // 创建的歌单标记
 	PlaylistStarred string `json:"playlist_starred"`  // 收藏的歌单标记
+	PlaylistLocal   string `json:"playlist_local"`    // 本地歌单标记
 	PopupHeaderRule string `json:"popup_header_rule"` // 弹窗分区标题两侧的装饰线
 	ProgressFill    string `json:"progress_fill"`     // 进度线已播放部分
 	ProgressHead    string `json:"progress_head"`     // 进度线播放头（可为空，空时用填充符加副强调色）
@@ -136,6 +137,7 @@ func fallbackTheme() Theme {
 			Notes:           "♪♫♪♫",
 			PlaylistCreated: "✎",
 			PlaylistStarred: "♥",
+			PlaylistLocal:   "◆",
 			PopupHeaderRule: "─",
 			ProgressFill:    "━",
 			ProgressHead:    "╸",

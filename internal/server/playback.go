@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"molpe/internal/ipc"
+	"molpe/internal/library"
 	"molpe/internal/mpris"
 	"molpe/internal/netease"
 	"molpe/internal/player"
@@ -139,7 +140,8 @@ var retryBackoff = []time.Duration{
 	2 * time.Second, 5 * time.Second, 10 * time.Second, 20 * time.Second, 30 * time.Second,
 }
 
-// playSong 切换到指定歌曲并拉取播放地址（异步）。切歌立即生效：旧曲停止
+// playSong 切换到指定歌曲：在线歌曲异步拉取播放地址，本地歌曲直接开播。
+// 在线切歌立即生效：旧曲停止
 // 出声、当前曲切换到位并推送（loading 加载中，位置冻结在 0），界面与
 // MPRIS 所见与实际出声严格一致；地址就绪后按意图位（paused）开播，
 // 失败由 handlePlayFailure 收敛为待播重试。每次发起都递增请求序号，
@@ -147,7 +149,6 @@ var retryBackoff = []time.Duration{
 func (s *Server) playSong(song netease.Song) {
 	s.playSeq++
 	seq := s.playSeq
-	s.loading = true
 	s.playURL = ""
 	s.playing = &ipc.Playing{Song: song}
 	s.anchor.set(0, true) // 加载期间位置冻结
@@ -167,6 +168,13 @@ func (s *Server) playSong(song netease.Song) {
 			s.playerExited = nil
 		}
 	}
+	// 本地歌曲：文件就是来源，没有取地址的阶段，直接开播；等级与封面随后从文件读出。
+	if song.Path != "" {
+		s.beginPlayback(seq, song, song.Path, "")
+		s.loadLocalInfo(seq, song)
+		return
+	}
+	s.loading = true
 	s.publishState()
 	s.pushState()
 	quality := s.quality
@@ -176,7 +184,7 @@ func (s *Server) playSong(song netease.Song) {
 	}()
 }
 
-// handleSongURL 处理播放地址获取结果：启动播放器（如需要）并加载开播。
+// handleSongURL 处理播放地址获取结果：过期响应丢弃，失败收敛为待播重试，成功则开播。
 func (s *Server) handleSongURL(r songURLResult) {
 	if r.seq != s.playSeq {
 		return // 过期响应
@@ -186,16 +194,23 @@ func (s *Server) handleSongURL(r songURLResult) {
 		s.handlePlayFailure(r.song, r.err)
 		return
 	}
+	s.beginPlayback(r.seq, r.song, r.url.URL, r.url.Level)
+}
+
+// beginPlayback 用给定的来源开播当前曲（在线为播放地址，本地为文件路径）：
+// 启动播放器（如需要）、按意图位加载、回填等级与位置锚点、拉歌词。
+// seq 是发起这次切歌的请求序号，开播定位只属于它。
+func (s *Server) beginPlayback(seq int, song netease.Song, source, level string) {
 	// 开播定位仅属于发起它的那次切歌（序号匹配才生效，用后即焚）。
 	startOffset := time.Duration(0)
-	if s.startOffset > 0 && r.seq == s.startOffsetSeq {
+	if s.startOffset > 0 && seq == s.startOffsetSeq {
 		startOffset = s.startOffset
 	}
 	s.startOffset, s.startOffsetSeq = 0, 0
 	if s.player == nil {
 		p, err := player.Start()
 		if err != nil {
-			s.handlePlayFailure(r.song, err)
+			s.handlePlayFailure(song, err)
 			return
 		}
 		p.SetEventCallback(func(event, reason string) {
@@ -225,28 +240,35 @@ func (s *Server) handleSongURL(r songURLResult) {
 		s.player = p
 	}
 	// pause 意图随 loadfile 原子生效（见 player.Load），无需加载后再同步。
-	if err := s.player.Load(r.url.URL, startOffset, s.paused); err != nil {
-		s.handlePlayFailure(r.song, err)
+	if err := s.player.Load(source, startOffset, s.paused); err != nil {
+		s.handlePlayFailure(song, err)
 		return
 	}
-	s.playURL = r.url.URL
+	s.playURL = source
 	// 开播成功：清除可能存在的失败重试状态；此前处于重试流程时提示恢复。
 	recovered := s.retryAttempt > 0
 	s.cancelRetry()
 	s.lyricsAttempt = 0 // 新曲目：歌词重试计数归零
 	// 切歌时已就位：回填实际音质，并以加载时刻重置位置锚点。
-	s.playing.Level = r.url.Level
+	s.playing.Level = level
 	s.anchor.set(startOffset.Seconds(), s.paused)
 	s.publishState()
 	s.pushState()
-	s.fetchLyrics(r.song.ID)
+	s.fetchLyrics(song.ID)
 	if recovered {
-		s.pushNote("已恢复播放："+r.song.Name, false)
+		s.pushNote("已恢复播放："+song.Name, false)
 	}
 }
 
 // fetchLyrics 异步拉取歌曲歌词。
 func (s *Server) fetchLyrics(songID int64) {
+	if song := s.playing.Song; song.Path != "" {
+		// 本地歌曲：歌词来自文件（同名 .lrc 或内嵌字段），不访问网络，没有就没有。
+		go func() {
+			s.results <- lyricsResult{songID: songID, lines: library.ReadLyrics(song.Path)}
+		}()
+		return
+	}
 	translation := s.lyricTr
 	go func() {
 		lines, err := s.client.Lyrics(songID, translation)
@@ -385,20 +407,14 @@ func (s *Server) prevSong() {
 	s.playSong(song)
 }
 
-// handleEnded 当前曲目自然播完：按队列规则连播；
+// handleEnded 当前曲目自然播完（或被跳过）：按队列规则连播；
 // 无可播歌曲（顺序模式到末尾）时停止。
 func (s *Server) handleEnded() {
 	s.cancelRetry() // 防御：重试等待期间不应收到自然播完事件
 	song, ok := s.queue.Next()
 	s.saveQueue()
 	if !ok {
-		s.playing = nil
-		s.paused = false
-		s.anchor.set(0, true)
-		s.lyrics = nil
-		s.lyricsSongID = 0
-		s.publishState()
-		s.pushState()
+		s.stopPlayback("队列已播完")
 		return
 	}
 	if s.songGap > 0 {
@@ -406,6 +422,21 @@ func (s *Server) handleEnded() {
 		return
 	}
 	s.playSong(song)
+}
+
+// stopPlayback 停止播放：清空当前曲目与歌词，界面、MPRIS 与状态栏一致；
+// note 非空时作为一次性提示。
+func (s *Server) stopPlayback(note string) {
+	s.playing = nil
+	s.paused = false
+	s.anchor.set(0, true)
+	s.lyrics = nil
+	s.lyricsSongID = 0
+	s.publishState()
+	s.pushState()
+	if note != "" {
+		s.pushNote(note, false)
+	}
 }
 
 // startGap 进入歌曲间隔：下一首置为待播（暂停）状态，并安排到期自动开播。
@@ -537,6 +568,10 @@ func (s *Server) handlePlayerError() {
 	if s.playing == nil || s.loading || s.retrySong != nil || s.paused {
 		return
 	}
+	if s.playing.Song.Path != "" {
+		s.handleLocalFailure(s.playing.Song)
+		return
+	}
 	s.handlePlayFailure(s.playing.Song, errors.New("播放中断（连接失败）"))
 }
 
@@ -661,6 +696,7 @@ func (s *Server) handlePlaybackUpdate(r playerPlaybackResult) {
 	if err != nil || info.Source != s.playURL {
 		return // 解码参数尚未就绪，或事件属于已被替换的旧流
 	}
+	s.localFailures = 0 // 成功出声：本地歌曲的连续失败计数归零
 	s.playing.Codec, s.playing.SampleFormat, s.playing.SampleRate = info.Codec, info.Format, info.SampleRate
 	if pos, err := s.player.Position(); err == nil {
 		s.anchor.set(pos, s.paused)

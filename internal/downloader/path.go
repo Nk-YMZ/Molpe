@@ -8,6 +8,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"molpe/internal/library"
 	"molpe/internal/netease"
 )
 
@@ -70,11 +71,11 @@ func ExistingSongs(dir string) map[int64]string {
 		if e.IsDir() || !strings.HasSuffix(strings.ToLower(e.Name()), ".flac") {
 			continue
 		}
-		fields, err := readTags(filepath.Join(dir, e.Name()))
+		fields, err := library.ReadTags(filepath.Join(dir, e.Name()))
 		if err != nil {
 			continue
 		}
-		id, err := strconv.ParseInt(tagValue(fields, songIDTag), 10, 64)
+		id, err := strconv.ParseInt(library.Comment(fields, songIDTag), 10, 64)
 		if err != nil {
 			continue
 		}

@@ -42,6 +42,7 @@ type bodyView struct {
 	kind   bodyKind
 	notice string
 	isErr  bool
+	note   string    // bodyList：列表上方的一行提示（如在线歌单不可用的原因）
 	list   listView  // bodyList
 	login  loginView // bodyLogin
 	songs  songsView // bodySongs
@@ -212,7 +213,15 @@ func renderBody(s viewState, sty styles, bodyH int) string {
 	case bodySongs:
 		return renderSongs(s, b.songs, sty, bodyH)
 	default:
-		return fixHeight(renderList(b.list, sty, s.width), bodyH)
+		body := renderList(b.list, sty, s.width)
+		if b.note != "" {
+			note := sty.Faint.Render(b.note)
+			if b.isErr {
+				note = sty.Error.Render(b.note)
+			}
+			body = note + "\n" + body
+		}
+		return fixHeight(body, bodyH)
 	}
 }
 

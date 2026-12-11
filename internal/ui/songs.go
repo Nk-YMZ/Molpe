@@ -42,10 +42,10 @@ func newSongsScreen(m *Model, p netease.Playlist) (*songsScreen, tea.Cmd) {
 	return s, s.load(m)
 }
 
-// load 重拉本歌单歌曲；失败后自动重试直到成功、离开本页或切换歌单。
+// load 重拉本歌单歌曲；在线歌单失败后自动重试直到成功、离开本页或切换歌单。
 func (s *songsScreen) load(m *Model) tea.Cmd {
 	s.loading, s.err = true, nil
-	return fetchSongsCmd(m.srv, s.playlist.ID)
+	return fetchSongsCmd(m.srv, s.playlist)
 }
 
 // resize 按当前窗口与歌词行数排出列表可见行数（宽屏为右栏高度，窄屏为歌词下方的剩余高度）。
@@ -67,6 +67,11 @@ func (s *songsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 		}
 		s.loading, s.err = false, msg.err
 		if msg.err != nil {
+			if s.playlist.Dir != "" {
+				// 本地歌单读不到（目录被删或移出配置）：退回歌单页并提示，重试没有意义。
+				m.pop()
+				return m.setNote("无法读取本地歌单「"+s.playlist.Name+"」："+msg.err.Error(), true)
+			}
 			return scheduleSongsRetry(s.playlist.ID)
 		}
 		s.list.SetItems(msg.songs)
@@ -77,6 +82,11 @@ func (s *songsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 			return nil
 		}
 		return s.load(m)
+	case playlistChangedMsg:
+		// 后端因本地歌曲打不开而重扫了目录：正在显示这个歌单就重拉，与队列保持一致。
+		if msg.playlistID == s.playlist.ID {
+			return s.load(m)
+		}
 	}
 	return nil
 }
@@ -143,10 +153,11 @@ func (s *songsScreen) reload(m *Model) tea.Cmd { return s.load(m) }
 
 func (s *songsScreen) embedsCover() bool { return true }
 
-// fetchSongsCmd 向后端请求歌单歌曲。
-func fetchSongsCmd(c *ipc.Client, playlistID int64) tea.Cmd {
+// fetchSongsCmd 向后端请求歌单歌曲（在线歌单请求接口，本地歌单扫描目录）。
+func fetchSongsCmd(c *ipc.Client, playlist netease.Playlist) tea.Cmd {
+	playlistID := playlist.ID
 	return func() tea.Msg {
-		resp, err := c.Request(ipc.TGetSongs, ipc.GetSongsCmd{PlaylistID: playlistID})
+		resp, err := c.Request(ipc.TGetSongs, ipc.GetSongsCmd{Playlist: playlist})
 		if err != nil {
 			return songsFetchedMsg{playlistID: playlistID, err: err}
 		}

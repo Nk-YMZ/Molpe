@@ -15,6 +15,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -27,7 +28,13 @@ const maxCoverBytes = 8 << 20
 
 func coverRequestURL(address string) (*url.URL, error) {
 	u, err := url.Parse(address)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	switch {
+	case err != nil:
+		return nil, errors.New("无效封面地址")
+	case u.Scheme == "file" && u.Path != "":
+		return u, nil // 本地歌曲：后端从文件导出到缓存目录的封面
+	case (u.Scheme == "https" || u.Scheme == "http") && u.Host != "":
+	default:
 		return nil, errors.New("无效封面地址")
 	}
 	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
@@ -40,22 +47,17 @@ func coverRequestURL(address string) (*url.URL, error) {
 	return u, nil
 }
 
-type coverCache struct {
-	mu     sync.Mutex
-	images map[string]image.Image
-	order  []string
-}
-
-func (c *coverCache) load(ctx context.Context, address string) (image.Image, error) {
-	c.mu.Lock()
-	img := c.images[address]
-	c.mu.Unlock()
-	if img != nil {
-		return img, nil
-	}
-	u, err := coverRequestURL(address)
-	if err != nil {
-		return nil, err
+// fetchCoverBytes 取回封面图片字节：file 地址读本地文件，其余走 HTTP。
+func fetchCoverBytes(ctx context.Context, u *url.URL) ([]byte, error) {
+	if u.Scheme == "file" {
+		data, err := os.ReadFile(u.Path)
+		if err != nil {
+			return nil, fmt.Errorf("读取封面失败: %w", err)
+		}
+		if len(data) > maxCoverBytes {
+			return nil, errors.New("封面超过 8 MiB 下载上限")
+		}
+		return data, nil
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
 	if err != nil {
@@ -83,6 +85,30 @@ func (c *coverCache) load(ctx context.Context, address string) (image.Image, err
 	}
 	if len(data) > maxCoverBytes {
 		return nil, errors.New("封面超过 8 MiB 下载上限")
+	}
+	return data, nil
+}
+
+type coverCache struct {
+	mu     sync.Mutex
+	images map[string]image.Image
+	order  []string
+}
+
+func (c *coverCache) load(ctx context.Context, address string) (image.Image, error) {
+	c.mu.Lock()
+	img := c.images[address]
+	c.mu.Unlock()
+	if img != nil {
+		return img, nil
+	}
+	u, err := coverRequestURL(address)
+	if err != nil {
+		return nil, err
+	}
+	data, err := fetchCoverBytes(ctx, u)
+	if err != nil {
+		return nil, err
 	}
 	img, err = decodeCover(data)
 	if err != nil {

@@ -42,14 +42,14 @@ type screen interface {
 	embedsCover() bool
 }
 
-// checkingScreen 是入口页面：等待后端确认登录态，没有任何交互。
+// checkingScreen 是入口页面：等待后端的首份快照，没有任何交互。
 type checkingScreen struct{}
 
 func (checkingScreen) update(*Model, tea.Msg) tea.Cmd                    { return nil }
 func (checkingScreen) stateApplied(*Model, ipc.State, ipc.State) tea.Cmd { return nil }
 func (checkingScreen) reload(*Model) tea.Cmd                             { return nil }
 func (checkingScreen) body(*Model) bodyView {
-	return bodyView{kind: bodyNotice, notice: "正在检查登录状态…"}
+	return bodyView{kind: bodyNotice, notice: "正在连接播放服务…"}
 }
 func (checkingScreen) embedsCover() bool { return false }
 
@@ -87,13 +87,15 @@ func (m *Model) broadcast(msg tea.Msg) tea.Cmd {
 	return tea.Batch(cmds...)
 }
 
-// atEntry 报告当前是否处于入口页面（检查登录态/登录页）：此时没有可控制的播放。
+// atEntry 报告当前是否处于入口页面（等待后端首份快照）：此时没有可控制的播放。
 func (m *Model) atEntry() bool {
-	switch m.current().(type) {
-	case checkingScreen, *loginScreen:
-		return true
-	}
-	return false
+	_, ok := m.current().(checkingScreen)
+	return ok
+}
+
+// loginSettled 报告两次快照之间登录态结论是否变化：确认完成、登录成功或登录失效。
+func loginSettled(prev, cur ipc.State) bool {
+	return prev.Checked != cur.Checked || (prev.Account == nil) != (cur.Account == nil)
 }
 
 // onLogin 报告当前是否在登录页。
@@ -303,6 +305,11 @@ func (m *Model) handleServerEvent(msg ipc.Message) tea.Cmd {
 		if msg.DecodeData(&lm) == nil {
 			cmd = m.applyLyrics(lm)
 		}
+	case ipc.TPlaylistChanged:
+		var pc ipc.PlaylistChangedMsg
+		if msg.DecodeData(&pc) == nil {
+			cmd = m.broadcast(playlistChangedMsg{playlistID: pc.PlaylistID})
+		}
 	}
 	return tea.Batch(cmd, listen)
 }
@@ -316,22 +323,24 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 
 	var cmds []tea.Cmd
 
-	// 入口页面流转：登录态确认后，已登录进一级菜单；未登录（含登录态在服务端失效）
-	// 进登录页，二维码会话由后端自动创建（含过期重建）。已在登录页则不动，
-	// 避免每次快照都重建二维码渲染。
-	if st.Checked {
-		switch {
-		case st.Account != nil && m.atEntry():
-			m.show(&playlistsScreen{})
-			cmds = append(cmds, m.current().reload(m))
-			// 有待播曲目时直接进它所在的歌单（歌单身份随队列快照恢复，不靠歌曲反查）。
-			if st.Playing != nil && st.Queue.Playlist.ID != 0 {
-				next, cmd := newSongsScreen(m, st.Queue.Playlist)
-				m.push(next)
-				cmds = append(cmds, cmd)
+	// 入口页面流转：收到首份快照即进歌单页，不等登录态确认——本地歌单不依赖网络，
+	// 在线部分随后端的确认结果补充。有待播曲目时直接进它所在的歌单（歌单身份随队列
+	// 快照恢复，不靠歌曲反查）。登录态结论后来变化（确认完成、登录成功或失效）时歌单页
+	// 重拉，在线部分随之增减；登录页在登录成功后自动返回（见 loginScreen.stateApplied）。
+	if m.atEntry() {
+		m.show(&playlistsScreen{})
+		cmds = append(cmds, m.current().reload(m))
+		if st.Playing != nil && st.Queue.Playlist.ID != 0 {
+			next, cmd := newSongsScreen(m, st.Queue.Playlist)
+			m.push(next)
+			cmds = append(cmds, cmd)
+		}
+	} else if loginSettled(prev, st) {
+		// 不论一级菜单是否在最上层都重拉：用户可能已经进了本地歌单，返回时在线部分应已就位。
+		for _, s := range m.stack {
+			if p, ok := s.(*playlistsScreen); ok {
+				cmds = append(cmds, p.reload(m))
 			}
-		case st.Account == nil && !m.onLogin():
-			m.show(&loginScreen{})
 		}
 	}
 
@@ -404,6 +413,12 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 	if key.Matches(msg, m.keys.Refresh) {
 		return m.globalRefresh()
 	}
+	// 登录页按需进入：二维码会话只在登录页开着期间存在，不在任何时刻自动弹出。
+	if key.Matches(msg, m.keys.Login) && !m.onLogin() {
+		_ = m.srv.Send(ipc.TLoginStart, nil)
+		m.push(&loginScreen{})
+		return nil
+	}
 	if key.Matches(msg, m.keys.Quality) {
 		if !m.st.QualitySelection {
 			return m.setNote("后端版本较旧，请按 q 完全退出并重新打开 Molpe", true)
@@ -415,7 +430,7 @@ func (m *Model) handleKey(msg tea.KeyPressMsg) tea.Cmd {
 		_ = m.srv.Send(ipc.TToggle, nil)
 		return nil
 	}
-	// 播放控制在入口页面（检查登录态/登录页）不可用：此时还没有可控制的播放。
+	// 播放控制在入口页面不可用：此时还没有收到后端快照。
 	if !m.atEntry() {
 		switch {
 		case key.Matches(msg, m.keys.Queue):

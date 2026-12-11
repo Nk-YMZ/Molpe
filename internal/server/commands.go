@@ -33,7 +33,7 @@ func (s *Server) handleMessage(msg ipc.Message) {
 	case ipc.TGetSongs:
 		var c ipc.GetSongsCmd
 		if msg.DecodeData(&c) == nil {
-			s.handleGetSongs(msg.ID, c.PlaylistID)
+			s.handleGetSongs(msg.ID, c.Playlist)
 		}
 	case ipc.TPlaySong:
 		var c ipc.PlaySongCmd
@@ -93,6 +93,10 @@ func (s *Server) handleMessage(msg ipc.Message) {
 		if msg.DecodeData(&c) == nil {
 			s.setQuality(c.Quality)
 		}
+	case ipc.TLoginStart:
+		s.startLogin()
+	case ipc.TLoginCancel:
+		s.cancelLogin()
 	case ipc.TShutdown:
 		s.shutdown()
 	}
@@ -112,24 +116,35 @@ func (s *Server) refresh() {
 	s.pushState()
 }
 
-// handleGetPlaylists 异步拉取用户歌单并应答。
+// handleGetPlaylists 异步拉取歌单并应答：本地歌单始终返回，在线歌单需要已登录；
+// 登录态尚未确认时不报错（前端在确认结论出来后重拉）。
 func (s *Server) handleGetPlaylists(id int) {
-	account := s.account
+	account, checked := s.account, s.checked
 	go func() {
+		res := playlistsResult{id: id, playlists: s.library.Playlists()}
 		if account == nil {
-			s.results <- playlistsResult{id: id, err: errors.New("未登录")}
-			return
+			if checked {
+				res.err = errors.New("未登录")
+			}
+		} else {
+			online, err := s.client.UserPlaylists(account.ID)
+			res.playlists, res.err = append(online, res.playlists...), err
 		}
-		playlists, err := s.client.UserPlaylists(account.ID)
-		s.results <- playlistsResult{id: id, playlists: playlists, err: err}
+		s.results <- res
 	}()
 }
 
-// handleGetSongs 异步拉取歌单歌曲并应答。
-func (s *Server) handleGetSongs(id int, playlistID int64) {
+// handleGetSongs 异步拉取歌单歌曲并应答：在线歌单请求接口，本地歌单扫描目录。
+func (s *Server) handleGetSongs(id int, playlist netease.Playlist) {
 	go func() {
-		songs, err := s.client.PlaylistSongs(playlistID)
-		s.results <- songsResult{id: id, playlistID: playlistID, songs: songs, err: err}
+		var songs []netease.Song
+		var err error
+		if playlist.Dir != "" {
+			songs, err = s.library.Songs(playlist.Dir)
+		} else {
+			songs, err = s.client.PlaylistSongs(playlist.ID)
+		}
+		s.results <- songsResult{id: id, playlistID: playlist.ID, songs: songs, err: err}
 	}()
 }
 
@@ -201,14 +216,7 @@ func (s *Server) removeCurrent() {
 			s.player = nil
 			s.playerExited = nil
 		}
-		s.playing = nil
-		s.paused = false
-		s.anchor.set(0, true)
-		s.lyrics = nil
-		s.lyricsSongID = 0
-		s.publishState()
-		s.pushState()
-		s.pushNote("队列已播完", false)
+		s.stopPlayback("队列已播完")
 		return
 	}
 	s.paused = false // 删除当前曲即切歌，暂停状态随之解除
@@ -260,5 +268,9 @@ func (s *Server) handleResult(res any) {
 			errStr = r.err.Error()
 		}
 		s.reply(r.id, ipc.TSongs, ipc.SongsMsg{PlaylistID: r.playlistID, Songs: r.songs, Err: errStr})
+	case localInfoResult:
+		s.handleLocalInfo(r)
+	case rescanResult:
+		s.handleRescan(r)
 	}
 }
