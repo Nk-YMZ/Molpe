@@ -197,7 +197,7 @@ func (s *Server) handleSongURL(r songURLResult) {
 	}
 	s.loading = false
 	if r.err != nil {
-		s.handlePlayFailure(r.song, r.err)
+		s.handlePlayFailure(r.song, r.err, false)
 		return
 	}
 	s.beginPlayback(r.seq, r.song, r.url.URL, r.url.Level)
@@ -216,7 +216,7 @@ func (s *Server) beginPlayback(seq int, song netease.Song, source, level string)
 	if s.player == nil {
 		p, err := player.Start()
 		if err != nil {
-			s.handlePlayFailure(song, err)
+			s.handlePlayFailure(song, err, false)
 			return
 		}
 		p.SetEventCallback(func(event, reason string) {
@@ -247,7 +247,7 @@ func (s *Server) beginPlayback(seq int, song netease.Song, source, level string)
 	}
 	// pause 意图随 loadfile 原子生效（见 player.Load），无需加载后再同步。
 	if err := s.player.Load(source, startOffset, s.paused); err != nil {
-		s.handlePlayFailure(song, err)
+		s.handlePlayFailure(song, err, false)
 		return
 	}
 	s.playURL = source
@@ -497,11 +497,11 @@ func (s *Server) playGapSong() {
 	s.playSong(song)
 }
 
-// handlePlayFailure 播放启动失败（拉取播放地址或加载播放器出错）：
+// handlePlayFailure 播放启动失败（拉取播放地址、打开新流或加载播放器出错）：
 // 停止旧曲出声，当前曲收敛为待播（暂停）状态，保证界面、MPRIS 与队列
-// 三者一致，并安排自动重试。首次失败给出明确提示，后续重试静默进行
-// （状态栏持续显示“等待网络”），成功开播时提示恢复。
-func (s *Server) handlePlayFailure(song netease.Song, err error) {
+// 三者一致，并安排自动重试。quiet 为 false 且是一轮重试里的首次失败时给出明确提示，
+// 之后静默进行（状态栏持续显示“等待网络”），成功开播时提示恢复。
+func (s *Server) handlePlayFailure(song netease.Song, err error, quiet bool) {
 	s.opening, s.resumeNote = false, false
 	s.stopOpenTimer()
 	if s.player != nil {
@@ -521,7 +521,7 @@ func (s *Server) handlePlayFailure(song netease.Song, err error) {
 	s.lyricsSongID = 0
 	s.publishState()
 	s.pushState()
-	if first {
+	if first && !quiet {
 		if s.client.Offline() && !netease.IsStatusError(err) {
 			s.pushNote("网络不可用，恢复后自动续播", false)
 		} else {
@@ -590,7 +590,7 @@ func (s *Server) handlePlayerError() {
 		s.handleLocalFailure(s.playing.Song)
 		return
 	}
-	s.handlePlayFailure(s.playing.Song, errors.New("播放中断（连接失败）"))
+	s.handlePlayFailure(s.playing.Song, errors.New("播放中断（连接失败）"), false)
 }
 
 // handlePlayerExited mpv 进程异常退出：清理并按当前状态接入恢复路径——
@@ -607,7 +607,7 @@ func (s *Server) handlePlayerExited() {
 	case s.retrySong != nil, s.loading:
 		// 重试/开播路径会重建播放器。
 	case s.playing != nil && !s.paused:
-		s.handlePlayFailure(s.playing.Song, errors.New("播放器异常退出"))
+		s.handlePlayFailure(s.playing.Song, errors.New("播放器异常退出"), false)
 	case s.playing != nil:
 		s.pushNote("播放器异常退出，按播放键重新开始", true)
 	}
@@ -710,20 +710,15 @@ const openTimeout = 15 * time.Second
 type openTimeoutResult struct{ seq int }
 
 // handleOpenTimeout mpv 没能在上限内打开当前曲目的流：结束加载中，按播放失败重试。
-// 地址已经拿到了，只是流打不开，所以退避归零按最短间隔重试；只提示第一次。
+// 地址已经拿到了，只是流打不开，所以退避归零、按最短间隔重试，每次重新取地址
+// （可能落到别的 CDN 节点）；提示只给第一次。
 func (s *Server) handleOpenTimeout(r openTimeoutResult) {
 	if r.seq != s.playSeq || !s.opening || s.playing == nil {
 		return
 	}
-	song := s.playing.Song
-	first := s.openFails == 0
-	s.openFails++
 	s.retryAttempt = 0
-	s.retrySong = &song // 已在重试流程里：不再给通用的「播放失败」提示
-	s.handlePlayFailure(song, errors.New("音频流打开超时"))
-	if first {
-		s.pushNote("音频流打不开（网络不稳或音频 CDN 不可达），正在重试", true)
-	}
+	s.handlePlayFailure(s.playing.Song, errors.New("音频流打开超时（网络不稳或音频 CDN 不可达）"), s.openFails > 0)
+	s.openFails++
 }
 
 // stopOpenTimer 取消打开上限定时器。

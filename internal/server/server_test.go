@@ -72,7 +72,7 @@ func TestPlayFailureConvergence(t *testing.T) {
 		results: make(chan any, 1),
 	}
 	song := netease.Song{ID: 1, Name: "歌", Artists: "人"}
-	s.handlePlayFailure(song, errors.New("网络不可达"))
+	s.handlePlayFailure(song, errors.New("网络不可达"), false)
 
 	if s.playing == nil || s.playing.Song.ID != 1 {
 		t.Fatalf("失败后当前曲应为目标曲: %+v", s.playing)

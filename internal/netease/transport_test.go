@@ -80,65 +80,65 @@ func TestIdleConnectionNotReused(t *testing.T) {
 	}
 }
 
-// 连续两个入口在建立连接阶段失败即判定本机不通，不再试剩下的入口。
+// stopsAfterSecondHost 断言：四个入口都拿不到响应时，在第二个入口后停止（最终错误是
+// 第二个入口的，第四个没被尝试）并标记离线。
+func stopsAfterSecondHost(t *testing.T, hosts []string) {
+	t.Helper()
+	c, _ := newClient(t, true)
+	c.SetEndpoints(hosts)
+	_, err := c.UserPlaylists(1)
+	if err == nil || !strings.Contains(err.Error(), hosts[1]) || strings.Contains(err.Error(), hosts[3]) {
+		t.Fatalf("应在第二个入口后停止: %v", err)
+	}
+	if !c.Offline() {
+		t.Fatal("应标记离线")
+	}
+}
+
+// closingListener 返回一个监听地址，每个接入的连接被立刻关闭：客户端看到 EOF 或复位
+// （经本地代理出网时断网的典型表现）。
+func closingListener(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+	t.Cleanup(func() { ln.Close() })
+	return "http://" + ln.Addr().String()
+}
+
+// 连续两个入口连响应都没拿到即判定本机不通，不再试剩下的入口：拒绝连接与直接关闭两种表现。
 func TestStopAfterTwoUnreachable(t *testing.T) {
-	// 四个都拒绝连接的入口：全部试完要报出第四个，两振出局要报出第二个。
-	hosts := make([]string, 4)
-	for i := range hosts {
+	refused := make([]string, 4)
+	for i := range refused {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
 		if err != nil {
 			t.Fatal(err)
 		}
-		hosts[i] = "http://" + ln.Addr().String()
+		refused[i] = "http://" + ln.Addr().String()
 		ln.Close()
 	}
-	c, _ := newClient(t, true)
-	c.SetEndpoints(hosts)
-	_, err := c.UserPlaylists(1)
-	if err == nil || !strings.Contains(err.Error(), hosts[1]) || strings.Contains(err.Error(), hosts[3]) {
-		t.Fatalf("应在第二个入口后停止: %v", err)
+	stopsAfterSecondHost(t, refused)
+
+	closed := make([]string, 4)
+	for i := range closed {
+		closed[i] = closingListener(t)
 	}
-	if !c.Offline() {
-		t.Fatal("应标记离线")
-	}
+	stopsAfterSecondHost(t, closed)
 }
 
-// 对方建立连接后一个字节都不回就关掉（经本地代理出网时断网的典型表现）：同样算连不上，
-// 两个入口后停止。
-func TestStopAfterTwoEOF(t *testing.T) {
-	var hosts []string
-	for range 4 {
-		ln, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		hosts = append(hosts, "http://"+ln.Addr().String())
-		go func() {
-			for {
-				c, err := ln.Accept()
-				if err != nil {
-					return
-				}
-				c.Close() // 立刻关闭：客户端读到 EOF
-			}
-		}()
-		t.Cleanup(func() { ln.Close() })
-	}
-	c, _ := newClient(t, true)
-	c.SetEndpoints(hosts)
-	_, err := c.UserPlaylists(1)
-	if err == nil || !strings.Contains(err.Error(), hosts[1]) || strings.Contains(err.Error(), hosts[3]) {
-		t.Fatalf("应在第二个入口后停止: %v", err)
-	}
-	if !c.Offline() {
-		t.Fatal("应标记离线")
-	}
-}
-
-// 入口自身的问题（网关错误页）不算本机不通，照常顺延到下一个入口。
-func TestServerSideFailureStillFailsover(t *testing.T) {
+// 入口自身的问题（拿到了网关错误页）不算本机不通，照常顺延到下一个入口。
+func TestServerSideFailureFailsOver(t *testing.T) {
 	c, rec := newClient(t, true, replyStatus(502, "<html>bad gateway</html>"), replyJSON(`{"code":200,"playlist":[]}`))
-	c.SetEndpoints([]string{c.hosts[0], c.hosts[1]})
 	ps, err := c.UserPlaylists(1)
 	if err != nil || len(ps) != 0 || len(rec.hits) != 2 || c.Offline() {
 		t.Fatalf("网关错误应顺延到下一个入口并成功: ps=%v err=%v hits=%+v offline=%v", ps, err, rec.hits, c.Offline())

@@ -10,8 +10,8 @@ import (
 	"molpe/internal/queue"
 )
 
-// errOffline / errNotLoggedIn 是歌单列表里在线部分不可用的两种原因，前端据 Offline
-// 字段把前者显示为「网络不可用，按 r 重试」、后者显示为「未登录，按 L 登录」。
+// errOffline / errNotLoggedIn 是歌单与歌曲请求里在线部分不可用的两种原因，前端据
+// Offline 字段把前者显示为「网络不可用，按 r 重试」、后者显示为「未登录，按 L 登录」。
 var (
 	errOffline     = errors.New("网络不可用")
 	errNotLoggedIn = errors.New("未登录")
@@ -125,16 +125,21 @@ func (s *Server) refresh() {
 	s.pushState()
 }
 
+// offlineNow 报告是否标记着离线；是则顺带发起一次登录态探测，让网络恢复能被发现
+// （探测成功即清除标记，快照翻转后前端重拉）。已标记离线时数据请求不再发注定失败的
+// 在线请求，直接按离线应答。
+func (s *Server) offlineNow() bool {
+	if !s.client.Offline() {
+		return false
+	}
+	s.checkLogin(false)
+	return true
+}
+
 // handleGetPlaylists 异步拉取歌单并应答：本地歌单始终返回，在线歌单需要已登录；
 // 登录态尚未确认时不报错（前端在确认结论出来后重拉）。
-//
-// 已标记离线时不再发注定失败的在线请求（不通的网络下要等到超时），直接按离线应答，
-// 只在后台发起一次探测：探测成功则快照翻转、前端重拉。
 func (s *Server) handleGetPlaylists(id int) {
-	account, checked, offline := s.account, s.checked, s.client.Offline()
-	if offline {
-		s.checkLogin(false)
-	}
+	account, checked, offline := s.account, s.checked, s.offlineNow()
 	go func() {
 		res := playlistsResult{id: id, playlists: s.library.Playlists(), offline: offline}
 		switch {
@@ -156,10 +161,7 @@ func (s *Server) handleGetPlaylists(id int) {
 // handleGetSongs 异步拉取歌单歌曲并应答：在线歌单请求接口，本地歌单扫描目录；
 // 已标记离线时同 handleGetPlaylists。
 func (s *Server) handleGetSongs(id int, playlist netease.Playlist) {
-	offline := playlist.Dir == "" && s.client.Offline()
-	if offline {
-		s.checkLogin(false)
-	}
+	offline := playlist.Dir == "" && s.offlineNow()
 	go func() {
 		var songs []netease.Song
 		var err error
@@ -250,6 +252,14 @@ func (s *Server) removeCurrent() {
 	s.playSong(song)
 }
 
+// errText 把 error 转成响应里的错误文本，nil 为空串。
+func errText(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
+}
+
 // handleResult 处理异步请求结果。
 func (s *Server) handleResult(res any) {
 	switch r := res.(type) {
@@ -286,17 +296,9 @@ func (s *Server) handleResult(res any) {
 	case qrCheckResult:
 		s.handleQRCheck(r)
 	case playlistsResult:
-		errStr := ""
-		if r.err != nil {
-			errStr = r.err.Error()
-		}
-		s.reply(r.id, ipc.TPlaylists, ipc.PlaylistsMsg{Playlists: r.playlists, Err: errStr, Offline: r.offline})
+		s.reply(r.id, ipc.TPlaylists, ipc.PlaylistsMsg{Playlists: r.playlists, Err: errText(r.err), Offline: r.offline})
 	case songsResult:
-		errStr := ""
-		if r.err != nil {
-			errStr = r.err.Error()
-		}
-		s.reply(r.id, ipc.TSongs, ipc.SongsMsg{PlaylistID: r.playlistID, Songs: r.songs, Err: errStr, Offline: r.offline})
+		s.reply(r.id, ipc.TSongs, ipc.SongsMsg{PlaylistID: r.playlistID, Songs: r.songs, Err: errText(r.err), Offline: r.offline})
 	case localInfoResult:
 		s.handleLocalInfo(r)
 	case rescanResult:

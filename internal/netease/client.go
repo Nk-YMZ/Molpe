@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"maps"
 	"math/rand/v2"
@@ -101,17 +100,14 @@ func NewClient(sessionFile string) (*Client, error) {
 	return c, nil
 }
 
-// newHTTPClient 创建传输层：Chrome TLS 指纹、HTTP/1.1、连接阶段的时限与连接池的
-// 空闲保留时间见各自的常量说明。
+// newHTTPClient 创建传输层：Chrome TLS 指纹、HTTP/1.1，时限与连接池参数见各常量说明。
 //
-// 只用 HTTP/1.1：Chrome 指纹默认协商出 HTTP/2，同一入口的所有请求复用同一条长连接。
-// 网络断开后这条连接已经失效，但只要上面还挂着没超时的请求它就不算空闲，空闲回收与
-// CloseIdleConnections 都动不了它，之后每个请求都排在上面等到超时，网络恢复后也一样。
-// HTTP/1.1 下每个请求各用一条连接，失效的连接空闲几秒即被回收。
+// 只用 HTTP/1.1：Chrome 指纹默认协商出 HTTP/2，同一入口的所有请求复用同一条长连接，
+// 网络断开后它已经失效，却因为上面还挂着没超时的请求而不算空闲、回收不掉，之后每个
+// 请求都排在上面等到超时，网络恢复后也一样。HTTP/1.1 下每个请求各用一条连接。
 func newHTTPClient() *req.Client {
-	// Chrome 指纹原样，只把 ALPN 改成只报 http/1.1：库自带的 Chrome 指纹在 ALPN 里报 h2，
-	// 服务端会真的协商出 HTTP/2；库的 ForceHTTP1 只管传输层不改 ALPN，两者混用会把 h2
-	// 应答按 HTTP/1.1 解析。ALPN 的取值不属于 JA3 指纹的范畴。
+	// 库自带的 ForceHTTP1 只管传输层、不改 ALPN，单用会把服务端的 h2 应答按 HTTP/1.1
+	// 解析，所以 ALPN 必须由 chromeSpecHTTP1 改掉；ALPN 取值不属于 JA3 指纹的范畴。
 	http := req.C().SetTLSFingerprintSpec(chromeSpecHTTP1).
 		EnableForceHTTP1().
 		SetTLSHandshakeTimeout(connectTimeout).
@@ -163,17 +159,13 @@ func (c *Client) SessionInfo() string {
 // 返回的 error 只表示请求没能完成（带「网络传输错误」字样）；服务端的业务
 // 状态码通过 code 交给调用方判断。响应下发的 MUSIC_U/__csrf/NMTID 会并入会话。
 //
-// 入口按顺序顺延：入口自身出问题（网关 502、非 JSON 响应）时换下一个；但连续两个入口
-// 都在建立连接阶段失败，就是本机不通而不是入口的问题，不再试剩下的入口。
-// 任一请求成功即清除离线标记，全部失败即置位。
+// 入口按顺序顺延：拿到了响应但内容不对（网关 502、非 JSON）是入口自身的问题，换下一个；
+// 连续两个入口连响应都没拿到（连不上，或对方直接关了连接）就是本机或链路不通，不再试
+// 剩下的入口。任一请求成功即清除离线标记，本次调用全部失败即置位。
 func (c *Client) call(op, apiPath string, data map[string]any) (float64, []byte, error) {
 	form, cookie, err := c.prepare(apiPath, data)
 	if err != nil {
 		return 0, nil, fmt.Errorf("%s: %w", op, err)
-	}
-	if c.offline.Load() {
-		// 上次判定离线：不复用任何空闲连接，这次要么用新连接成功，要么干脆地失败。
-		c.http.GetClient().CloseIdleConnections()
 	}
 	c.mu.Lock()
 	start, hosts := c.host, c.hosts
@@ -183,13 +175,14 @@ func (c *Client) call(op, apiPath string, data map[string]any) (float64, []byte,
 
 	order := append(slices.Clone(hosts[start:]), hosts[:start]...)
 	var lastErr error
-	strikes := 0 // 连续在建立连接阶段失败的入口数
+	noResponse := 0 // 连续没有拿到响应的入口数
 	for i, host := range order {
 		resp, err := c.http.R().SetContext(ctx).
 			SetHeader("User-Agent", deviceUA).
 			SetHeader("Cookie", cookie).
 			SetFormData(form).
 			Post(host + "/eapi/" + strings.TrimPrefix(apiPath, "/api/"))
+		responded := err == nil
 		if err == nil && resp.StatusCode != http.StatusOK {
 			err = fmt.Errorf("HTTP %d", resp.StatusCode)
 		}
@@ -214,10 +207,16 @@ func (c *Client) call(op, apiPath string, data map[string]any) (float64, []byte,
 			return code, body, nil
 		}
 		lastErr = err
-		if !unreachable(err) {
-			strikes = 0
-		} else if strikes++; strikes >= maxUnreachable {
-			break
+		// 经本地代理/VPN 出网时，断网的表现是秒级 EOF 或复位而不是拨号错误，所以按
+		//「有没有拿到响应」判断，而不是细分错误类型。
+		if !responded {
+			noResponse++
+			if noResponse >= maxNoResponse {
+				log.Printf("网易云: %s 连续 %d 个入口没有响应，判定为网络不可用", op, noResponse)
+				break
+			}
+		} else {
+			noResponse = 0
 		}
 		if i < len(order)-1 {
 			log.Printf("网易云: %s 在 %s 失败: %v，切换入口", op, host, err)
@@ -227,29 +226,8 @@ func (c *Client) call(op, apiPath string, data map[string]any) (float64, []byte,
 	return 0, nil, fmt.Errorf("%s（网络传输错误）: %w", op, lastErr)
 }
 
-// maxUnreachable 是连续多少个入口在建立连接阶段失败后判定为本机不通。
-const maxUnreachable = 2
-
-// unreachable 报告错误是否是「连不上」：域名解析、TCP 连接、TLS 握手没有完成或等待超时，
-// 以及连接建立后对方一个字节都没回就关掉（EOF）。这些都是本机或链路不通的信号（经本地
-// 代理/VPN 出网时，断网的表现正是秒级 EOF 而不是拨号错误）。入口服务器自身的问题
-// （网关错误页、非 JSON 响应）不在此列，那才值得顺延到下一个入口。
-func unreachable(err error) bool {
-	var dnsErr *net.DNSError
-	var opErr *net.OpError
-	var netErr net.Error
-	switch {
-	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
-		return true
-	case errors.As(err, &dnsErr):
-		return true
-	case errors.As(err, &opErr) && opErr.Op == "dial":
-		return true
-	case errors.As(err, &netErr) && netErr.Timeout():
-		return true
-	}
-	return false
-}
+// maxNoResponse 是连续多少个入口连响应都没拿到后判定为本机或链路不通。
+const maxNoResponse = 2
 
 // prepare 生成一次请求的密文与 Cookie 头：头字段按官方 PC 客户端固定，
 // 凭据与会话标识（MUSIC_U、NMTID、__csrf）取自当前会话。
