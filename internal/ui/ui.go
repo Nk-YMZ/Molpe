@@ -65,9 +65,13 @@ func (m *Model) push(s screen) {
 	s.update(m, tea.WindowSizeMsg{Width: m.width, Height: m.height})
 }
 
-// pop 返回上一级页面。
-func (m *Model) pop() {
+// pop 返回上一级页面并让它重拉数据：用户切换到的每个页面看到的都是最新状态。
+func (m *Model) pop() tea.Cmd {
 	m.stack = m.stack[:len(m.stack)-1]
+	if len(m.stack) == 0 {
+		return nil
+	}
+	return m.current().reload(m)
 }
 
 // show 把页面设为唯一的根页面（入口页面流转用）。
@@ -93,9 +97,12 @@ func (m *Model) atEntry() bool {
 	return ok
 }
 
-// loginSettled 报告两次快照之间登录态结论是否变化：确认完成、登录成功或登录失效。
-func loginSettled(prev, cur ipc.State) bool {
-	return prev.Checked != cur.Checked || (prev.Account == nil) != (cur.Account == nil)
+// connectionSettled 报告两次快照之间是否出现了需要页面重拉的变化：登录态确认完成、
+// 登录成功或失效、网络恢复。这些结论只能由请求结果得出，得出时栈里各页重拉一次。
+// 网络断开不触发：发现断开的那一页已经拿到了失败结果，其余页面在切换到时自会重拉。
+func connectionSettled(prev, cur ipc.State) bool {
+	return prev.Checked != cur.Checked || (prev.Offline && !cur.Offline) ||
+		(prev.Account == nil) != (cur.Account == nil)
 }
 
 // onLogin 报告当前是否在登录页。
@@ -335,12 +342,14 @@ func (m *Model) applyState(st ipc.State) tea.Cmd {
 			m.push(next)
 			cmds = append(cmds, cmd)
 		}
-	} else if loginSettled(prev, st) {
-		// 不论一级菜单是否在最上层都重拉：用户可能已经进了本地歌单，返回时在线部分应已就位。
+	} else if connectionSettled(prev, st) {
+		// 栈里每一页都重拉：离线时失败的在线部分在网络恢复后自动补上，登录后在线歌单
+		// 自动出现，不论相关页面是否在最上层。网络恢复时「正在确认网络」的提示随之撤下。
+		if prev.Offline && !st.Offline {
+			m.note, m.noteIsErr = "", false
+		}
 		for _, s := range m.stack {
-			if p, ok := s.(*playlistsScreen); ok {
-				cmds = append(cmds, p.reload(m))
-			}
+			cmds = append(cmds, s.reload(m))
 		}
 	}
 
@@ -517,9 +526,14 @@ func (m Model) listHeight() int {
 
 // globalRefresh 全局刷新（r 键或重连后）：后端重新对齐播放/登录/歌词状态并推送
 // 全量快照，封面失败状态清零，栈里每一级页面重拉自己的数据。幂等，连按无害。
+// 离线时 r 只是探测：页面不立即重拉（反正会失败），网络恢复、快照标记翻转时再重拉；
+// 探测期间先给一条提示，让按键有回应。
 func (m *Model) globalRefresh() tea.Cmd {
 	_ = m.srv.Send(ipc.TRefresh, nil)
 	m.cover.failed = false
+	if m.st.Offline {
+		return m.setNote("正在确认网络…", false)
+	}
 	var cmds []tea.Cmd
 	for _, s := range m.stack {
 		cmds = append(cmds, s.reload(m))

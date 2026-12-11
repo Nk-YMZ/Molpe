@@ -10,6 +10,13 @@ import (
 	"molpe/internal/queue"
 )
 
+// errOffline / errNotLoggedIn 是歌单列表里在线部分不可用的两种原因，前端据 Offline
+// 字段把前者显示为「网络不可用，按 r 重试」、后者显示为「未登录，按 L 登录」。
+var (
+	errOffline     = errors.New("网络不可用")
+	errNotLoggedIn = errors.New("未登录")
+)
+
 // playlistsResult 歌单列表请求结果；id 与请求配对。
 type playlistsResult struct {
 	id        int
@@ -104,7 +111,7 @@ func (s *Server) handleMessage(msg ipc.Message) {
 
 // refresh 全局刷新（前端 r 键，自救入口）：重新对齐后端持有的状态并推送
 // 全量快照。幂等、不中断播放与队列：催动等待中的网络重试、重置歌词重试预算、
-// 重新确认登录态（确认未登录时自动重建二维码会话，确认已登录则为缺歌词的
+// 重新确认登录态（这是唯一的主动网络探测；确认已登录则为缺歌词的
 // 当前曲目补拉，见 handleLogin）。
 func (s *Server) refresh() {
 	if s.retrySong != nil {
@@ -123,8 +130,11 @@ func (s *Server) handleGetPlaylists(id int) {
 	go func() {
 		res := playlistsResult{id: id, playlists: s.library.Playlists()}
 		if account == nil {
-			if checked {
-				res.err = errors.New("未登录")
+			// 有凭据但确认请求传输失败（如断网启动）：说「网络不可用」而不是「未登录」。
+			if s.client.Offline() {
+				res.err = errOffline
+			} else if checked {
+				res.err = errNotLoggedIn
 			}
 		} else {
 			online, err := s.client.UserPlaylists(account.ID)
@@ -261,16 +271,22 @@ func (s *Server) handleResult(res any) {
 		if r.err != nil {
 			errStr = r.err.Error()
 		}
-		s.reply(r.id, ipc.TPlaylists, ipc.PlaylistsMsg{Playlists: r.playlists, Err: errStr})
+		s.reply(r.id, ipc.TPlaylists, ipc.PlaylistsMsg{Playlists: r.playlists, Err: errStr, Offline: s.client.Offline()})
 	case songsResult:
 		errStr := ""
 		if r.err != nil {
 			errStr = r.err.Error()
 		}
-		s.reply(r.id, ipc.TSongs, ipc.SongsMsg{PlaylistID: r.playlistID, Songs: r.songs, Err: errStr})
+		s.reply(r.id, ipc.TSongs, ipc.SongsMsg{PlaylistID: r.playlistID, Songs: r.songs, Err: errStr, Offline: s.client.Offline()})
 	case localInfoResult:
 		s.handleLocalInfo(r)
 	case rescanResult:
 		s.handleRescan(r)
+	}
+	// 连通性是被动判定的，只在请求结果回到事件循环时才可能变化：变了就补推一次快照，
+	// 前端据此重拉页面（离线时失败的在线部分在网络恢复后自动补上）。
+	if off := s.client.Offline(); off != s.offline {
+		s.offline = off
+		s.pushState()
 	}
 }

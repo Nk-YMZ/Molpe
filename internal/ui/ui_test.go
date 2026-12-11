@@ -54,12 +54,42 @@ func TestNavigation(t *testing.T) {
 		t.Fatal("首份快照后应进入一级菜单并开始加载，不等登录")
 	}
 	// 未登录：本地歌单照样列出，在线部分不可用的原因显示在列表上方。
-	m2, _ := m.Update(playlistsFetchedMsg{playlists: []netease.Playlist{{ID: 9, Name: "本地", Dir: "/tmp/x"}}, err: errors.New("未登录")})
+	local := []netease.Playlist{{ID: 9, Name: "本地", Dir: "/tmp/x"}}
+	m2, _ := m.Update(playlistsFetchedMsg{playlists: local, err: errors.New("未登录")})
 	m = m2.(Model)
 	lists = m.current().(*playlistsScreen)
-	if lists.loading || lists.err == nil || lists.list.Len() != 1 || lists.body(&m).note == "" {
-		t.Fatalf("未登录时应列出本地歌单并提示在线部分不可用: %+v", lists)
+	if lists.loading || lists.err == nil || lists.list.Len() != 1 || lists.body(&m).note != "未登录，按 L 登录后显示在线歌单" {
+		t.Fatalf("未登录时应列出本地歌单并提示登录: %+v", lists)
 	}
+	// 断网（账号未确认）：原因说「网络不可用」而不是「未登录」；刷新中已有列表不被加载提示盖住。
+	m2, _ = m.Update(playlistsFetchedMsg{playlists: local, err: errors.New("获取歌单列表（网络传输错误）"), offline: true})
+	m = m2.(Model)
+	lists = m.current().(*playlistsScreen)
+	if lists.body(&m).note != "网络不可用，按 r 重试" {
+		t.Fatalf("离线时应提示网络不可用: %q", lists.body(&m).note)
+	}
+	_ = lists.load(&m)
+	if body := lists.body(&m); body.kind != bodyList || body.note == "" {
+		t.Fatal("刷新时应保留已有列表，不用加载提示盖住")
+	}
+	lists.loading = false
+	// 离线时 r 只是探测：不重拉页面；快照报告网络恢复时才重拉。
+	m.st.Offline = true
+	_ = m.globalRefresh()
+	if lists.loading {
+		t.Fatal("离线时按 r 不应立即重拉页面")
+	}
+	if m.note != "正在确认网络…" {
+		t.Fatalf("探测期间应有提示回应按键: %q", m.note)
+	}
+	if msg := <-commands; msg.Type != ipc.TRefresh {
+		t.Fatalf("按 r 仍应通知后端探测: %v", msg.Type)
+	}
+	_ = m.applyState(ipc.State{Checked: true, Offline: false})
+	if !lists.loading || m.note != "" {
+		t.Fatalf("网络恢复时页面应重拉并撤下探测提示: loading=%v note=%q", lists.loading, m.note)
+	}
+	lists.loading = false
 	// L 进登录页（后端收到 login_start）；esc 返回并取消会话（收到 login_cancel）。
 	_ = m.handleKey(qualityKey('L'))
 	if !m.onLogin() || len(m.stack) != 2 {
@@ -95,8 +125,8 @@ func TestNavigation(t *testing.T) {
 		t.Fatal("回车应进入二级菜单并开始加载歌曲")
 	}
 	_ = m.handleKey(qualityKey(tea.KeyEscape))
-	if m.current() != lists || len(m.stack) != 1 {
-		t.Fatal("返回应回到一级菜单")
+	if m.current() != lists || len(m.stack) != 1 || !lists.loading {
+		t.Fatal("返回应回到一级菜单并重新拉取（切换到的页面总是最新状态）")
 	}
 }
 

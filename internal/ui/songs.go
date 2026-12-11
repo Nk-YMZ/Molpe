@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
-	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -22,19 +21,19 @@ import (
 type songsScreen struct {
 	list     listModel[netease.Song]
 	playlist netease.Playlist
-	loading  bool
-	err      error
+	loading  bool  // 拉取进行中；已有列表时照常显示列表
+	err      error // 最近一次拉取失败的原因
+	offline  bool  // 失败是传输层的（断网或网易云不可达）
 }
 
-// songsFetchedMsg 歌曲拉取结果；playlistID 用于丢弃快速切换歌单时先发出的慢响应。
+// songsFetchedMsg 歌曲拉取结果；playlistID 用于丢弃快速切换歌单时先发出的慢响应，
+// offline 为 true 表示失败是传输层的。
 type songsFetchedMsg struct {
 	playlistID int64
 	songs      []netease.Song
 	err        error
+	offline    bool
 }
-
-// songsRetryMsg 歌曲拉取失败后的自动重试定时器到期；playlistID 同上。
-type songsRetryMsg struct{ playlistID int64 }
 
 // newSongsScreen 进入某歌单并开始拉取歌曲；列表高度在 push 进栈时按当前窗口排好。
 func newSongsScreen(m *Model, p netease.Playlist) (*songsScreen, tea.Cmd) {
@@ -42,10 +41,19 @@ func newSongsScreen(m *Model, p netease.Playlist) (*songsScreen, tea.Cmd) {
 	return s, s.load(m)
 }
 
-// load 重拉本歌单歌曲；在线歌单失败后自动重试直到成功、离开本页或切换歌单。
+// load 重拉本歌单歌曲。在线歌单拉取失败不自动重试，保留已有列表并显示原因，
+// 等用户按 r（唯一的探测）。
 func (s *songsScreen) load(m *Model) tea.Cmd {
-	s.loading, s.err = true, nil
+	s.loading = true // 上次失败的原因保留到结果到达，刷新期间提示不闪断
 	return fetchSongsCmd(m.srv, s.playlist)
+}
+
+// failureText 把拉取失败的原因说给用户：传输失败统一说「网络不可用」。
+func (s *songsScreen) failureText() string {
+	if s.offline {
+		return "网络不可用，按 r 重试"
+	}
+	return s.err.Error() + "，按 r 重试"
 }
 
 // resize 按当前窗口与歌词行数排出列表可见行数（宽屏为右栏高度，窄屏为歌词下方的剩余高度）。
@@ -53,7 +61,7 @@ func (s *songsScreen) resize(m *Model) {
 	s.list.SetHeight(songsLayout(m.width, m.bodyHeight(true), m.lyricLines).listHeight)
 }
 
-// update 处理本页自己的消息：窗口尺寸、页面按键、拉取结果与重试定时器。
+// update 处理本页自己的消息：窗口尺寸、页面按键、拉取结果与歌单重扫通知。
 func (s *songsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -65,23 +73,17 @@ func (s *songsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 		if msg.playlistID != s.playlist.ID {
 			return nil
 		}
-		s.loading, s.err = false, msg.err
+		s.loading, s.err, s.offline = false, msg.err, msg.offline
 		if msg.err != nil {
 			if s.playlist.Dir != "" {
 				// 本地歌单读不到（目录被删或移出配置）：退回歌单页并提示，重试没有意义。
-				m.pop()
-				return m.setNote("无法读取本地歌单「"+s.playlist.Name+"」："+msg.err.Error(), true)
+				cmd := m.pop()
+				return tea.Batch(cmd, m.setNote("无法读取本地歌单「"+s.playlist.Name+"」："+msg.err.Error(), true))
 			}
-			return scheduleSongsRetry(s.playlist.ID)
+			return nil
 		}
 		s.list.SetItems(msg.songs)
 		s.follow(m)
-	case songsRetryMsg:
-		// 已成功、正在拉取或已有新失败（新定时器已安排）时不重复发起。
-		if s.err == nil || s.loading {
-			return nil
-		}
-		return s.load(m)
 	case playlistChangedMsg:
 		// 后端因本地歌曲打不开而重扫了目录：正在显示这个歌单就重拉，与队列保持一致。
 		if msg.playlistID == s.playlist.ID {
@@ -103,7 +105,7 @@ func (s *songsScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	case key.Matches(msg, m.keys.Bottom):
 		s.list.GoBottom()
 	case key.Matches(msg, m.keys.Back):
-		m.pop()
+		return m.pop()
 	case key.Matches(msg, m.keys.Enter), key.Matches(msg, m.keys.PlayNext):
 		song, ok := s.list.Selected()
 		if !ok {
@@ -135,15 +137,20 @@ func (s *songsScreen) follow(m *Model) {
 
 // body 产出正文快照：右栏为歌曲列表，左栏为在播曲目的封面与曲名。
 func (s *songsScreen) body(m *Model) bodyView {
+	// 整页提示只在什么都还没有时出现；之后刷新保留旧列表，失败原因放在标题旁。
 	switch {
-	case s.loading:
+	case s.loading && s.list.Len() == 0:
 		return bodyView{kind: bodyNotice, notice: "正在加载歌曲…"}
-	case s.err != nil:
-		return bodyView{kind: bodyNotice, notice: s.err.Error() + "，自动重试中（按 r 立即刷新）", isErr: true}
+	case s.err != nil && s.list.Len() == 0:
+		return bodyView{kind: bodyNotice, notice: s.failureText(), isErr: !s.offline}
+	}
+	note := fmt.Sprintf("%d 首", s.list.Len()) // 以实际拉回的列表为准，与下方行数一致
+	if s.err != nil {
+		note = s.failureText()
 	}
 	return bodyView{kind: bodySongs, songs: songsView{
 		title:      s.playlist.Name,
-		titleNote:  fmt.Sprintf("%d 首", s.list.Len()), // 以实际拉回的列表为准，与下方行数一致
+		titleNote:  note,
 		list:       songList(s.list, m.st.Playing, m.theme.Glyphs),
 		nowPlaying: m.nowPlaying(),
 	}}
@@ -165,16 +172,12 @@ func fetchSongsCmd(c *ipc.Client, playlist netease.Playlist) tea.Cmd {
 		if err := resp.DecodeData(&sm); err != nil {
 			return songsFetchedMsg{playlistID: playlistID, err: err}
 		}
+		msg := songsFetchedMsg{playlistID: playlistID, songs: sm.Songs, offline: sm.Offline}
 		if sm.Err != "" {
-			return songsFetchedMsg{playlistID: playlistID, err: errors.New(sm.Err)}
+			msg.err = errors.New(sm.Err)
 		}
-		return songsFetchedMsg{playlistID: playlistID, songs: sm.Songs}
+		return msg
 	}
-}
-
-// scheduleSongsRetry 安排一次自动重试（间隔见 fetchRetryInterval）。
-func scheduleSongsRetry(playlistID int64) tea.Cmd {
-	return tea.Tick(fetchRetryInterval, func(time.Time) tea.Msg { return songsRetryMsg{playlistID: playlistID} })
 }
 
 // songList 将歌曲拍平为列式列表项：序号 / 标记（在播▶，否则留空占位保持列宽稳定）/

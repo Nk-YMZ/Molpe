@@ -21,9 +21,20 @@ func qualityServer(t *testing.T) *Server {
 	return &Server{
 		cfg:     config.DefaultConfig(),
 		dirs:    config.Dirs{Config: t.TempDir()},
+		client:  testClient(t),
 		quality: "lossless",
 		queue:   queue.New(nil, queue.ModeLoop, queue.Options{}),
 	}
+}
+
+// testClient 建一个不带登录凭据、不会发请求的网易云客户端（快照要读它的连通性标记）。
+func testClient(t *testing.T) *netease.Client {
+	t.Helper()
+	c, err := netease.NewClient(filepath.Join(t.TempDir(), "session.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
 }
 
 func TestQualitySave(t *testing.T) {

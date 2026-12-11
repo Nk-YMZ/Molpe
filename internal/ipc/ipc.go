@@ -90,6 +90,7 @@ type State struct {
 	Pos              float64          `json:"pos"`                         // 推送时刻的播放位置锚点（秒），前端据此本地外推
 	GapLeft          float64          `json:"gap_left,omitempty"`          // 歌曲间隔剩余秒数，>0 表示间隔中（下一首待播）
 	NetRetry         bool             `json:"net_retry,omitempty"`         // 播放失败，等待网络恢复自动重试中
+	Offline          bool             `json:"offline,omitempty"`           // 最近一次接口请求传输失败（断网或网易云不可达）；被动判定，r 是唯一探测
 	Loading          bool             `json:"loading,omitempty"`           // 播放地址拉取中（无音频出声，位置冻结）
 	Volume           int              `json:"volume"`                      // 音量百分比（0-100）
 	Quality          string           `json:"quality"`                     // 配置的音质偏好
@@ -112,16 +113,19 @@ type LyricsMsg struct {
 
 // PlaylistsMsg 是歌单列表响应：Playlists 为在线歌单（已登录时）与本地歌单（Dir 非空），
 // Err 是在线部分失败的原因（未登录或网络错误）；本地歌单不受影响。
+// Offline 表示失败是传输层的（与 Err 同时出现时前端据此给出「网络不可用」而非原始错误）。
 type PlaylistsMsg struct {
 	Playlists []netease.Playlist `json:"playlists"`
 	Err       string             `json:"err,omitempty"`
+	Offline   bool               `json:"offline,omitempty"`
 }
 
-// SongsMsg 是歌单歌曲响应；PlaylistID 用于前端丢弃过期响应。
+// SongsMsg 是歌单歌曲响应；PlaylistID 用于前端丢弃过期响应，Offline 同 PlaylistsMsg。
 type SongsMsg struct {
 	PlaylistID int64          `json:"playlist_id"`
 	Songs      []netease.Song `json:"songs"`
 	Err        string         `json:"err,omitempty"`
+	Offline    bool           `json:"offline,omitempty"`
 }
 
 // PlaylistChangedMsg 通知某个本地歌单的目录已重新扫描、队列里的歌单已随之更新。

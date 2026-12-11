@@ -62,7 +62,7 @@ func (s *Server) handleLogin(r loginResult) {
 	s.checked = true
 	if r.err != nil {
 		log.Printf("检查登录状态失败: %v", r.err)
-		s.pushNote("检查登录状态失败："+r.err.Error(), true)
+		s.pushNote(s.failureText(r.err, "检查登录状态"), !s.client.Offline())
 		s.pushState()
 		return
 	}
@@ -90,6 +90,15 @@ func (s *Server) handleLogin(r loginResult) {
 	if !s.loading && s.retrySong == nil && s.lyricsSongID != s.playing.Song.ID {
 		s.fetchLyrics(s.playing.Song.ID)
 	}
+}
+
+// failureText 把失败原因说给用户：传输失败（断网或网易云不可达）统一说「网络不可用」，
+// 服务端的业务错误保留原始提示。
+func (s *Server) failureText(err error, op string) string {
+	if s.client.Offline() && !netease.IsStatusError(err) {
+		return "网络不可用"
+	}
+	return op + "失败：" + err.Error()
 }
 
 // startLogin 进入登录页：没有进行中的二维码会话（或已过期）时创建；轮询只在
@@ -129,7 +138,7 @@ func (s *Server) handleQRNew(r qrNewResult) {
 		return // 过期会话
 	}
 	if r.err != nil {
-		s.pushNote(r.err.Error()+"，按 r 重试", true)
+		s.pushNote(s.failureText(r.err, "获取二维码")+"，按 r 重试", !s.client.Offline())
 		return
 	}
 	s.qr = r.qr

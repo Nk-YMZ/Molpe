@@ -66,7 +66,7 @@ func nextEvent(t *testing.T, c *ipc.Client, want ipc.Type) ipc.Message {
 // 当前曲置为目标曲并进入待播（暂停）重试状态，快照对外暴露 NetRetry；
 // 取消重试后状态清除。
 func TestPlayFailureConvergence(t *testing.T) {
-	s := &Server{
+	s := &Server{client: testClient(t),
 		queue:   queue.New(nil, queue.ModeLoop, queue.Options{}),
 		quality: "lossless",
 		results: make(chan any, 1),
@@ -104,7 +104,7 @@ func TestPlayFailureConvergence(t *testing.T) {
 // TestToggleDuringLoading 加载中按播放键只翻转播放意图：
 // 不触碰播放器与位置锚点，loading 状态保持不变。
 func TestToggleDuringLoading(t *testing.T) {
-	s := &Server{
+	s := &Server{client: testClient(t),
 		queue:   queue.New(nil, queue.ModeLoop, queue.Options{}),
 		quality: "lossless",
 		loading: true,
@@ -127,7 +127,7 @@ func TestToggleDuringLoading(t *testing.T) {
 // 收敛为待播重试状态；加载中、已暂停、已在重试时的事件不处理。
 func TestPlayerErrorConvergence(t *testing.T) {
 	newServer := func() *Server {
-		return &Server{
+		return &Server{client: testClient(t),
 			queue:   queue.New(nil, queue.ModeLoop, queue.Options{}),
 			quality: "lossless",
 			results: make(chan any, 1),
@@ -171,7 +171,7 @@ func TestPlayerErrorConvergence(t *testing.T) {
 // TestPlayerExitedRecovery mpv 进程异常退出：播放中接入待播重试管道，
 // 已暂停时仅清理（下次播放重建）。
 func TestPlayerExitedRecovery(t *testing.T) {
-	s := &Server{
+	s := &Server{client: testClient(t),
 		queue:   queue.New(nil, queue.ModeLoop, queue.Options{}),
 		quality: "lossless",
 		results: make(chan any, 1),
@@ -186,7 +186,7 @@ func TestPlayerExitedRecovery(t *testing.T) {
 // TestHandleLoginKeepsAccountOnError 登录态查询失败（网络错误）时保留现有
 // 登录态，不误判为未登录。
 func TestHandleLoginKeepsAccountOnError(t *testing.T) {
-	s := &Server{
+	s := &Server{client: testClient(t),
 		queue:   queue.New(nil, queue.ModeLoop, queue.Options{}),
 		quality: "lossless",
 		results: make(chan any, 1),
@@ -239,7 +239,7 @@ func TestLoginFillInLyrics(t *testing.T) {
 // 清掉当前二维码，等待手动刷新；网络异常则继续静默轮询。
 func TestQRCheckRejected(t *testing.T) {
 	new := func() *Server {
-		return &Server{queue: queue.New(nil, queue.ModeLoop, queue.Options{}), results: make(chan any, 8),
+		return &Server{client: testClient(t), queue: queue.New(nil, queue.ModeLoop, queue.Options{}), results: make(chan any, 8),
 			qr: &netease.QRLogin{UniKey: "k"}, qrCode: netease.QRCodeWaiting}
 	}
 	s := new()
@@ -283,7 +283,7 @@ func TestRefresh(t *testing.T) {
 // TestLyricsRetryScheduling 歌词拉取失败：安排自动重试且不超过上限；
 // 切歌后（songID 不匹配）的结果直接丢弃。
 func TestLyricsRetryScheduling(t *testing.T) {
-	s := &Server{
+	s := &Server{client: testClient(t),
 		queue:   queue.New(nil, queue.ModeLoop, queue.Options{}),
 		quality: "lossless",
 		results: make(chan any, 8),
@@ -321,7 +321,7 @@ func TestSeekGuards(t *testing.T) {
 		t.Fatal("超过时长应钳制到时长")
 	}
 
-	s := &Server{queue: queue.New(nil, queue.ModeLoop, queue.Options{})}
+	s := &Server{client: testClient(t), queue: queue.New(nil, queue.ModeLoop, queue.Options{})}
 	s.seekBy(5 * time.Second) // 无播放：不 panic
 	if s.startOffset != 0 {
 		t.Fatal("无播放时不应产生开播定位")

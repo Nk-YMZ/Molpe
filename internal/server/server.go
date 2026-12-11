@@ -77,6 +77,7 @@ type Server struct {
 
 	account *netease.Account
 	checked bool // 登录态是否已确认
+	offline bool // 最近一次推送快照时的连通性标记；与接口层的判定不一致时补推一次
 
 	qr      *netease.QRLogin // 进行中的二维码登录会话
 	qrCode  int              // 最近一次轮询状态码
@@ -393,6 +394,7 @@ func (s *Server) state() ipc.State {
 		Queue:            s.queue.Snapshot(),
 		NetRetry:         s.retrySong != nil,
 		Loading:          s.loading,
+		Offline:          s.client.Offline(),
 	}
 	if s.qr != nil {
 		st.QR = &ipc.QRStatus{URL: s.qr.URL, Code: s.qrCode}

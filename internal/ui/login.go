@@ -70,8 +70,8 @@ func (s *loginScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 // r 走壳的全局刷新，本页的 reload 随之重建二维码。
 func (s *loginScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 	if key.Matches(msg, m.keys.Back) {
-		m.pop()
 		_ = m.srv.Send(ipc.TLoginCancel, nil)
+		return m.pop()
 	}
 	return nil
 }
@@ -80,8 +80,7 @@ func (s *loginScreen) handleKey(m *Model, msg tea.KeyPressMsg) tea.Cmd {
 // 否则按二维码会话变化更新状态文案，内容变化时异步重新渲染字符画。
 func (s *loginScreen) stateApplied(m *Model, prev, cur ipc.State) tea.Cmd {
 	if cur.Account != nil {
-		m.pop()
-		return m.current().reload(m)
+		return m.pop()
 	}
 	if !qrChanged(prev.QR, cur.QR) {
 		return nil

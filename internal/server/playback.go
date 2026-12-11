@@ -284,7 +284,7 @@ func (s *Server) handleLyrics(r lyricsResult) {
 	}
 	if r.err != nil {
 		if s.lyricsAttempt == 0 {
-			s.pushNote("获取歌词失败："+r.err.Error(), false)
+			s.pushNote(s.failureText(r.err, "获取歌词"), false)
 		}
 		s.scheduleLyricsRetry(r.songID)
 		return
@@ -508,7 +508,11 @@ func (s *Server) handlePlayFailure(song netease.Song, err error) {
 	s.publishState()
 	s.pushState()
 	if first {
-		s.pushNote("播放失败："+err.Error()+"；等待网络，将自动重试", true)
+		if s.client.Offline() && !netease.IsStatusError(err) {
+			s.pushNote("网络不可用，恢复后自动续播", false)
+		} else {
+			s.pushNote("播放失败："+err.Error()+"；等待网络，将自动重试", true)
+		}
 	}
 	s.scheduleRetry()
 }

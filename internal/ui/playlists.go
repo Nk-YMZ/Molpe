@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
-	"time"
 
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
@@ -18,33 +17,29 @@ import (
 // playlistsScreen 是一级菜单：用户创建与收藏的歌单，其后是本地歌单。
 type playlistsScreen struct {
 	list    listModel[netease.Playlist]
-	loading bool
-	err     error // 在线部分失败的原因（未登录或网络错误）；本地歌单不受影响
+	loading bool  // 拉取进行中；已有列表时照常显示列表，不用加载提示盖住
+	err     error // 在线部分失败的原因；本地歌单不受影响
+	offline bool  // 失败是传输层的（断网或网易云不可达）
 }
 
 // playlistChangedMsg 后端通知某本地歌单的目录已重新扫描（见 songsScreen）。
 type playlistChangedMsg struct{ playlistID int64 }
 
-// playlistsFetchedMsg 歌单列表拉取结果。
+// playlistsFetchedMsg 歌单列表拉取结果；offline 为 true 表示失败是传输层的。
 type playlistsFetchedMsg struct {
 	playlists []netease.Playlist
 	err       error
+	offline   bool
 }
 
-// playlistsRetryMsg 歌单列表拉取失败后的自动重试定时器到期。
-type playlistsRetryMsg struct{}
-
-// fetchRetryInterval 歌单/歌曲拉取失败后的自动重试间隔：重试本身即网络探测，
-// 网络恢复后最多一个间隔内自动加载。
-const fetchRetryInterval = 5 * time.Second
-
-// load 重拉歌单列表：本地歌单始终返回，在线歌单需要已登录。
+// load 重拉歌单列表：本地歌单始终返回，在线歌单需要已登录。拉取失败不自动重试，
+// 保留已有列表并显示原因，等用户按 r（唯一的探测）。
 func (s *playlistsScreen) load(m *Model) tea.Cmd {
-	s.loading, s.err = true, nil
+	s.loading = true // 上次失败的原因保留到结果到达，刷新期间提示不闪断
 	return fetchPlaylistsCmd(m.srv)
 }
 
-// update 处理本页自己的消息：窗口尺寸、页面按键、拉取结果与重试定时器。
+// update 处理本页自己的消息：窗口尺寸、页面按键与拉取结果。
 func (s *playlistsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -52,20 +47,10 @@ func (s *playlistsScreen) update(m *Model, msg tea.Msg) tea.Cmd {
 	case tea.KeyPressMsg:
 		return s.handleKey(m, msg)
 	case playlistsFetchedMsg:
-		s.loading, s.err = false, msg.err
+		s.loading, s.err, s.offline = false, msg.err, msg.offline
 		s.list.SetItems(msg.playlists)
 		s.resize(m)
 		s.follow(m)
-		// 已登录却拿不到在线歌单多为网络抖动，自动重试；未登录则等用户登录或按 r。
-		if msg.err != nil && m.st.Account != nil {
-			return tea.Tick(fetchRetryInterval, func(time.Time) tea.Msg { return playlistsRetryMsg{} })
-		}
-	case playlistsRetryMsg:
-		// 已成功、正在拉取或已有新失败（新定时器已安排）时不重复发起。
-		if s.err == nil || s.loading {
-			return nil
-		}
-		return s.load(m)
 	}
 	return nil
 }
@@ -104,17 +89,21 @@ func (s *playlistsScreen) resize(m *Model) {
 	s.list.SetHeight(max(1, h))
 }
 
-// describeErr 把在线部分的失败原因说清楚：未登录与网络错误分别给出下一步。
+// describeErr 把在线部分的不可用说清楚并给出下一步：没网按 r 重试，未登录按 L 登录，
+// 其他错误保留原因。断网启动时账号未经确认，只凭账号为空不能断定未登录，所以先看离线标记。
 func (s *playlistsScreen) describeErr(m *Model) string {
-	if m.st.Account == nil {
+	switch {
+	case s.offline:
+		return "网络不可用，按 r 重试"
+	case m.st.Account == nil:
 		return "未登录，按 L 登录后显示在线歌单"
 	}
-	return "获取在线歌单失败：" + s.err.Error() + "，自动重试中（按 r 立即刷新）"
+	return "获取在线歌单失败：" + s.err.Error() + "，按 r 重试"
 }
 
-// note 是列表上方的提示行：只在本地歌单可用、在线部分不可用时出现。
+// note 是列表上方的提示行：在线部分不可用而本地歌单可用时出现。
 func (s *playlistsScreen) note(m *Model) string {
-	if s.loading || s.err == nil || s.list.Len() == 0 {
+	if s.err == nil || s.list.Len() == 0 {
 		return ""
 	}
 	return s.describeErr(m)
@@ -129,13 +118,18 @@ func (s *playlistsScreen) follow(m *Model) {
 }
 
 func (s *playlistsScreen) body(m *Model) bodyView {
-	switch {
-	case s.loading:
-		return bodyView{kind: bodyNotice, notice: "正在加载歌单…"}
-	case s.err != nil && s.list.Len() == 0:
-		return bodyView{kind: bodyNotice, notice: s.describeErr(m), isErr: m.st.Account != nil}
+	// 离线与未登录是状态说明而非错误，按普通样式显示；其他失败才是错误。
+	isErr := s.err != nil && !s.offline && m.st.Account != nil
+	// 整页加载提示只在什么都还没有时出现；之后刷新保留旧列表，失败原因放在列表上方。
+	if s.list.Len() == 0 {
+		switch {
+		case s.loading:
+			return bodyView{kind: bodyNotice, notice: "正在加载歌单…"}
+		case s.err != nil:
+			return bodyView{kind: bodyNotice, notice: s.describeErr(m), isErr: isErr}
+		}
 	}
-	return bodyView{kind: bodyList, list: playlistList(s.list, m.theme.Glyphs), note: s.note(m), isErr: m.st.Account != nil}
+	return bodyView{kind: bodyList, list: playlistList(s.list, m.theme.Glyphs), note: s.note(m), isErr: isErr}
 }
 
 func (s *playlistsScreen) reload(m *Model) tea.Cmd { return s.load(m) }
@@ -153,10 +147,12 @@ func fetchPlaylistsCmd(c *ipc.Client) tea.Cmd {
 		if err := resp.DecodeData(&pm); err != nil {
 			return playlistsFetchedMsg{err: err}
 		}
+		// 在线部分失败时本地歌单仍然有效，两者一起带回。
+		msg := playlistsFetchedMsg{playlists: pm.Playlists, offline: pm.Offline}
 		if pm.Err != "" {
-			return playlistsFetchedMsg{err: errors.New(pm.Err)}
+			msg.err = errors.New(pm.Err)
 		}
-		return playlistsFetchedMsg{playlists: pm.Playlists}
+		return msg
 	}
 }
 

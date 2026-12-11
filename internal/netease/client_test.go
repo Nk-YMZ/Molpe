@@ -183,6 +183,7 @@ func TestCallPCProfileAndFailover(t *testing.T) {
 
 // 所有入口都不可用时返回传输错误（不是业务状态）。
 func TestCallAllEndpointsFail(t *testing.T) {
+	ok := `{"code":200,"data":"ok"}`
 	c, _ := newClient(t, true, replyStatus(502, "bad gateway"))
 	_, _, err := c.call("测试接口", "/api/test/echo", nil)
 	if err == nil || !strings.Contains(err.Error(), "测试接口（网络传输错误）") {
@@ -190,6 +191,14 @@ func TestCallAllEndpointsFail(t *testing.T) {
 	}
 	if IsStatusError(err) {
 		t.Fatal("传输失败不应被当作业务状态")
+	}
+	// 连通性被动判定：全部入口失败即离线，之后任一请求成功即恢复。
+	if !c.Offline() {
+		t.Fatal("全部入口失败后应标记为离线")
+	}
+	c.SetEndpoints([]string{endpoint(t, &recorder{}, replyJSON(ok))})
+	if _, _, err := c.call("测试接口", "/api/test/echo", nil); err != nil || c.Offline() {
+		t.Fatalf("请求成功后应清除离线标记: err=%v offline=%v", err, c.Offline())
 	}
 }
 

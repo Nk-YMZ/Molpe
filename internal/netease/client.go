@@ -20,6 +20,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/imroc/req/v3"
@@ -51,13 +52,19 @@ const requestTimeout = 15 * time.Second
 
 // Client 以 PC 客户端身份访问网易云接口，可在多个 goroutine 中并发使用。
 type Client struct {
-	path  string // 会话文件
-	mu    sync.Mutex
-	sess  session
-	http  *req.Client
-	hosts []string // 接口入口地址（含协议）
-	host  int      // 当前使用的入口下标
+	path    string // 会话文件
+	mu      sync.Mutex
+	sess    session
+	http    *req.Client
+	hosts   []string // 接口入口地址（含协议）
+	host    int      // 当前使用的入口下标
+	offline atomic.Bool
 }
+
+// Offline 报告最近一次接口请求是否因传输失败而没有完成（断网，或网易云不可达）。
+// 这是被动判定：全部接口请求都经过 call，任一成功即清除、全部入口都失败即置位，
+// 不做任何探测；主动探测只发生在用户按 r 触发的登录态确认上。
+func (c *Client) Offline() bool { return c.offline.Load() }
 
 // NewClient 创建客户端：加载会话文件（不存在则新建），首次升级时从旧版
 // cookies 文件迁移登录凭据。没有登录凭据时同样创建成功，只是处于未登录态。
@@ -133,6 +140,7 @@ func (c *Client) call(op, apiPath string, data map[string]any) (float64, []byte,
 			err = errors.New("响应不是 JSON")
 		}
 		if err == nil {
+			c.offline.Store(false)
 			c.mu.Lock()
 			c.host = (start + i) % len(hosts)
 			c.mu.Unlock()
@@ -153,6 +161,7 @@ func (c *Client) call(op, apiPath string, data map[string]any) (float64, []byte,
 			log.Printf("网易云: %s 在 %s 失败: %v，切换入口", op, host, err)
 		}
 	}
+	c.offline.Store(true)
 	return 0, nil, fmt.Errorf("%s（网络传输错误）: %w", op, lastErr)
 }
 
