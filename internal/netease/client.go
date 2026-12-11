@@ -13,6 +13,7 @@ import (
 	"log"
 	"maps"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -24,6 +25,7 @@ import (
 	"time"
 
 	"github.com/imroc/req/v3"
+	utls "github.com/refraction-networking/utls"
 )
 
 // PC 客户端档案。os/appver/osver/channel 与 User-Agent 必须是一套真实存在的
@@ -50,6 +52,15 @@ var eapiHosts = []string{
 // requestTimeout 是一次接口调用（含入口顺延）的总时限，弱网下不悬挂。
 const requestTimeout = 15 * time.Second
 
+// connectTimeout 是单个入口建立连接（域名解析、TCP 连接与 TLS 握手）的时限：连得上
+// 的入口在这之内一定连得上，连不上就不值得等满整个请求预算，把剩余预算留给下一个入口。
+const connectTimeout = 4 * time.Second
+
+// idleConnTimeout 是连接池里连接的空闲保留时间。默认 90 秒的空闲连接在网络断开又恢复后
+// 已经失效，复用它发请求时写入会被内核默默排队、读取则一直等到超时——断网与恢复后的
+// 第一次请求都要白挂满 requestTimeout 才报失败。只复用刚用过的连接，其余一律新建。
+const idleConnTimeout = 3 * time.Second
+
 // Client 以 PC 客户端身份访问网易云接口，可在多个 goroutine 中并发使用。
 type Client struct {
 	path    string // 会话文件
@@ -71,7 +82,7 @@ func (c *Client) Offline() bool { return c.offline.Load() }
 func NewClient(sessionFile string) (*Client, error) {
 	c := &Client{
 		path:  sessionFile,
-		http:  req.C().SetTLSFingerprintChrome(),
+		http:  newHTTPClient(),
 		hosts: eapiHosts,
 	}
 	c.sess = loadSession(sessionFile)
@@ -87,6 +98,42 @@ func NewClient(sessionFile string) (*Client, error) {
 		log.Printf("网易云: 已从旧版 cookies 文件迁移登录凭据")
 	}
 	return c, nil
+}
+
+// newHTTPClient 创建传输层：Chrome TLS 指纹、HTTP/1.1、连接阶段的时限与连接池的
+// 空闲保留时间见各自的常量说明。
+//
+// 只用 HTTP/1.1：Chrome 指纹默认协商出 HTTP/2，同一入口的所有请求复用同一条长连接。
+// 网络断开后这条连接已经失效，但只要上面还挂着没超时的请求它就不算空闲，空闲回收与
+// CloseIdleConnections 都动不了它，之后每个请求都排在上面等到超时，网络恢复后也一样。
+// HTTP/1.1 下每个请求各用一条连接，失效的连接空闲几秒即被回收。
+func newHTTPClient() *req.Client {
+	// Chrome 指纹原样，只把 ALPN 改成只报 http/1.1：库自带的 Chrome 指纹在 ALPN 里报 h2，
+	// 服务端会真的协商出 HTTP/2；库的 ForceHTTP1 只管传输层不改 ALPN，两者混用会把 h2
+	// 应答按 HTTP/1.1 解析。ALPN 的取值不属于 JA3 指纹的范畴。
+	http := req.C().SetTLSFingerprintSpec(chromeSpecHTTP1).
+		EnableForceHTTP1().
+		SetTLSHandshakeTimeout(connectTimeout).
+		SetDial(func(ctx context.Context, network, addr string) (net.Conn, error) {
+			return (&net.Dialer{Timeout: connectTimeout}).DialContext(ctx, network, addr)
+		})
+	http.GetTransport().IdleConnTimeout = idleConnTimeout
+	return http
+}
+
+// chromeSpecHTTP1 返回 Chrome 的 ClientHello 规格，ALPN 只报 http/1.1。每次握手都重新
+// 生成：规格里的扩展对象（如密钥份额）会在握手中被修改，并发握手共用一份会互相破坏。
+func chromeSpecHTTP1() utls.ClientHelloSpec {
+	spec, err := utls.UTLSIdToSpec(utls.HelloChrome_Auto)
+	if err != nil {
+		panic("utls: Chrome 指纹不可用: " + err.Error())
+	}
+	for _, ext := range spec.Extensions {
+		if alpn, ok := ext.(*utls.ALPNExtension); ok {
+			alpn.AlpnProtocols = []string{"http/1.1"}
+		}
+	}
+	return spec
 }
 
 // SetEndpoints 替换接口入口地址（含协议），供测试注入本地服务。
@@ -114,10 +161,18 @@ func (c *Client) SessionInfo() string {
 //
 // 返回的 error 只表示请求没能完成（带「网络传输错误」字样）；服务端的业务
 // 状态码通过 code 交给调用方判断。响应下发的 MUSIC_U/__csrf/NMTID 会并入会话。
+//
+// 入口按顺序顺延：入口自身出问题（网关 502、非 JSON 响应）时换下一个；但连续两个入口
+// 都在建立连接阶段失败，就是本机不通而不是入口的问题，不再试剩下的入口。
+// 任一请求成功即清除离线标记，全部失败即置位。
 func (c *Client) call(op, apiPath string, data map[string]any) (float64, []byte, error) {
 	form, cookie, err := c.prepare(apiPath, data)
 	if err != nil {
 		return 0, nil, fmt.Errorf("%s: %w", op, err)
+	}
+	if c.offline.Load() {
+		// 上次判定离线：不复用任何空闲连接，这次要么用新连接成功，要么干脆地失败。
+		c.http.GetClient().CloseIdleConnections()
 	}
 	c.mu.Lock()
 	start, hosts := c.host, c.hosts
@@ -127,6 +182,7 @@ func (c *Client) call(op, apiPath string, data map[string]any) (float64, []byte,
 
 	order := append(slices.Clone(hosts[start:]), hosts[:start]...)
 	var lastErr error
+	strikes := 0 // 连续在建立连接阶段失败的入口数
 	for i, host := range order {
 		resp, err := c.http.R().SetContext(ctx).
 			SetHeader("User-Agent", deviceUA).
@@ -157,12 +213,38 @@ func (c *Client) call(op, apiPath string, data map[string]any) (float64, []byte,
 			return code, body, nil
 		}
 		lastErr = err
+		if !unreachable(err) {
+			strikes = 0
+		} else if strikes++; strikes >= maxUnreachable {
+			break
+		}
 		if i < len(order)-1 {
 			log.Printf("网易云: %s 在 %s 失败: %v，切换入口", op, host, err)
 		}
 	}
 	c.offline.Store(true)
 	return 0, nil, fmt.Errorf("%s（网络传输错误）: %w", op, lastErr)
+}
+
+// maxUnreachable 是连续多少个入口在建立连接阶段失败后判定为本机不通。
+const maxUnreachable = 2
+
+// unreachable 报告错误是否发生在建立连接阶段（域名解析、TCP 连接、TLS 握手没有完成，
+// 或等待它们时超时）。这是本机不通的信号；入口服务器自身的问题（断开连接、网关错误、
+// 非 JSON 响应）不在此列，那才值得顺延到下一个入口。
+func unreachable(err error) bool {
+	var dnsErr *net.DNSError
+	var opErr *net.OpError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &dnsErr):
+		return true
+	case errors.As(err, &opErr) && opErr.Op == "dial":
+		return true
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return true
+	}
+	return false
 }
 
 // prepare 生成一次请求的密文与 Cookie 头：头字段按官方 PC 客户端固定，

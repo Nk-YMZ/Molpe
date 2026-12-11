@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"molpe/internal/library"
 	"molpe/internal/netease"
@@ -33,10 +34,18 @@ func TestOfflineState(t *testing.T) {
 	if !s.state().Offline {
 		t.Fatal("快照应带上离线标记")
 	}
+	// 已标记离线：不再发在线请求，直接按离线应答，只留一次后台探测（这里会失败）。
 	s.account = nil // 断网启动：账号未经确认
+	start := time.Now()
 	s.handleGetPlaylists(2)
-	if res := (<-s.results).(playlistsResult); !errors.Is(res.err, errOffline) {
-		t.Fatalf("离线时应说网络不可用而不是未登录: %v", res.err)
+	if res := nextPlaylists(t, s); !errors.Is(res.err, errOffline) || !res.offline || time.Since(start) > time.Second {
+		t.Fatalf("离线时应立即按网络不可用应答: %v offline=%v", res.err, res.offline)
+	}
+	for res := range s.results { // 探测结果回到事件循环，连通性标记不变
+		if l, ok := res.(loginResult); ok {
+			s.handleResult(l)
+			break
+		}
 	}
 
 	// 网络恢复：任一请求成功即清除标记，原因变回「未登录」。
@@ -49,9 +58,26 @@ func TestOfflineState(t *testing.T) {
 		t.Fatal(err)
 	}
 	s.handleGetPlaylists(3)
-	res = (<-s.results).(playlistsResult)
+	res = nextPlaylists(t, s)
 	s.handleResult(res)
-	if s.client.Offline() || s.state().Offline || !errors.Is(res.err, errNotLoggedIn) {
+	if s.client.Offline() || s.state().Offline || !errors.Is(res.err, errNotLoggedIn) || res.offline {
 		t.Fatalf("成功后应清除离线标记并回到未登录: offline=%v err=%v", s.client.Offline(), res.err)
+	}
+}
+
+// nextPlaylists 取回歌单列表结果，跳过途中夹杂的其他结果（如探测的登录态结果）。
+func nextPlaylists(t *testing.T, s *Server) playlistsResult {
+	t.Helper()
+	deadline := time.After(5 * time.Second)
+	for {
+		select {
+		case res := <-s.results:
+			if r, ok := res.(playlistsResult); ok {
+				return r
+			}
+			s.handleResult(res)
+		case <-deadline:
+			t.Fatal("等待歌单列表结果超时")
+		}
 	}
 }

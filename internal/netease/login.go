@@ -112,9 +112,10 @@ type Account struct {
 // AccountInfo 查询当前登录账号；未登录（本地无凭据，或服务端判定未登录、
 // 只是匿名账号）时返回 (nil, nil)。
 func (c *Client) AccountInfo() (*Account, error) {
-	if !c.LoggedIn() {
-		return nil, nil // 没有凭据即未登录，不必请求
+	if !c.LoggedIn() && !c.Offline() {
+		return nil, nil // 没有凭据且网络正常即未登录，不必请求
 	}
+	// 没有凭据但标记着离线时仍请求一次：r 的探测靠它确认网络恢复，否则标记永远清不掉。
 	code, body, err := c.call("查询账号信息", "/api/nuser/account/get", map[string]any{})
 	if err != nil {
 		return nil, err

@@ -75,9 +75,10 @@ type Server struct {
 	retryAttempt int           // 已连续重试次数（决定退避间隔与提示时机）
 	retryTimer   *time.Timer   // 重试一次性定时器，切歌/点歌/退出时停止
 
-	account *netease.Account
-	checked bool // 登录态是否已确认
-	offline bool // 最近一次推送快照时的连通性标记；与接口层的判定不一致时补推一次
+	account  *netease.Account
+	checked  bool // 登录态是否已确认
+	checking bool // 登录态确认进行中（启动或 r 触发）；期间新的 r 不再重复发起
+	offline  bool // 最近一次推送快照时的连通性标记；与接口层的判定不一致时补推一次
 
 	qr      *netease.QRLogin // 进行中的二维码登录会话
 	qrCode  int              // 最近一次轮询状态码

@@ -35,8 +35,13 @@ type qrCheckResult struct {
 
 // checkLogin 异步确认登录态；startup 表示启动时的首次确认（确认成功后若配置
 // 开启自动开播则恢复播放）。已登录且到了续期检查时间时顺带续期：续期由
-// 后台自动完成，无需重新扫码，只有服务端判定凭据失效才会回到登录页。
+// 后台自动完成，无需重新扫码。确认进行中时不重复发起——断网时每次确认都要等到
+// 超时，连按 r 只会堆出一串并行的失败。
 func (s *Server) checkLogin(startup bool) {
+	if s.checking {
+		return
+	}
+	s.checking = true
 	go func() {
 		acc, err := s.client.AccountInfo()
 		if err == nil && acc != nil && s.client.RenewDue() {
@@ -59,7 +64,7 @@ func (s *Server) checkLogin(startup bool) {
 // 用户可能是故意离线使用。确认已登录且有当前曲目时收尾：
 // 启动时按配置自动续播，否则为尚无歌词的待播曲目补拉歌词。
 func (s *Server) handleLogin(r loginResult) {
-	s.checked = true
+	s.checking, s.checked = false, true
 	if r.err != nil {
 		log.Printf("检查登录状态失败: %v", r.err)
 		s.pushNote(s.failureText(r.err, "检查登录状态"), !s.client.Offline())
@@ -194,6 +199,8 @@ func (s *Server) handleQRCheck(r qrCheckResult) {
 		s.stopQRPoll()
 		s.qr = nil
 		s.pushState()
+		// 扫码成功后的确认不能被此前进行中的探测挡掉：那个探测反映的是登录前的状态。
+		s.checking = false
 		s.checkLogin(false)
 	case r.code == netease.QRCodeExpired:
 		s.qrCode = r.code

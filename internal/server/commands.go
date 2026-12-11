@@ -17,19 +17,21 @@ var (
 	errNotLoggedIn = errors.New("未登录")
 )
 
-// playlistsResult 歌单列表请求结果；id 与请求配对。
+// playlistsResult 歌单列表请求结果；id 与请求配对，offline 表示应答按离线给出。
 type playlistsResult struct {
 	id        int
 	playlists []netease.Playlist
 	err       error
+	offline   bool
 }
 
-// songsResult 歌单歌曲请求结果；id 与请求配对。
+// songsResult 歌单歌曲请求结果；id 与请求配对，offline 同上。
 type songsResult struct {
 	id         int
 	playlistID int64
 	songs      []netease.Song
 	err        error
+	offline    bool
 }
 
 // handleMessage 分发前端命令与数据请求。
@@ -125,18 +127,25 @@ func (s *Server) refresh() {
 
 // handleGetPlaylists 异步拉取歌单并应答：本地歌单始终返回，在线歌单需要已登录；
 // 登录态尚未确认时不报错（前端在确认结论出来后重拉）。
+//
+// 已标记离线时不再发注定失败的在线请求（不通的网络下要等到超时），直接按离线应答，
+// 只在后台发起一次探测：探测成功则快照翻转、前端重拉。
 func (s *Server) handleGetPlaylists(id int) {
-	account, checked := s.account, s.checked
+	account, checked, offline := s.account, s.checked, s.client.Offline()
+	if offline {
+		s.checkLogin(false)
+	}
 	go func() {
-		res := playlistsResult{id: id, playlists: s.library.Playlists()}
-		if account == nil {
-			// 有凭据但确认请求传输失败（如断网启动）：说「网络不可用」而不是「未登录」。
-			if s.client.Offline() {
-				res.err = errOffline
-			} else if checked {
+		res := playlistsResult{id: id, playlists: s.library.Playlists(), offline: offline}
+		switch {
+		case offline:
+			// 断网启动时账号未经确认为空：说「网络不可用」而不是「未登录」。
+			res.err = errOffline
+		case account == nil:
+			if checked {
 				res.err = errNotLoggedIn
 			}
-		} else {
+		default:
 			online, err := s.client.UserPlaylists(account.ID)
 			res.playlists, res.err = append(online, res.playlists...), err
 		}
@@ -144,17 +153,25 @@ func (s *Server) handleGetPlaylists(id int) {
 	}()
 }
 
-// handleGetSongs 异步拉取歌单歌曲并应答：在线歌单请求接口，本地歌单扫描目录。
+// handleGetSongs 异步拉取歌单歌曲并应答：在线歌单请求接口，本地歌单扫描目录；
+// 已标记离线时同 handleGetPlaylists。
 func (s *Server) handleGetSongs(id int, playlist netease.Playlist) {
+	offline := playlist.Dir == "" && s.client.Offline()
+	if offline {
+		s.checkLogin(false)
+	}
 	go func() {
 		var songs []netease.Song
 		var err error
-		if playlist.Dir != "" {
+		switch {
+		case offline:
+			err = errOffline
+		case playlist.Dir != "":
 			songs, err = s.library.Songs(playlist.Dir)
-		} else {
+		default:
 			songs, err = s.client.PlaylistSongs(playlist.ID)
 		}
-		s.results <- songsResult{id: id, playlistID: playlist.ID, songs: songs, err: err}
+		s.results <- songsResult{id: id, playlistID: playlist.ID, songs: songs, err: err, offline: offline}
 	}()
 }
 
@@ -271,13 +288,13 @@ func (s *Server) handleResult(res any) {
 		if r.err != nil {
 			errStr = r.err.Error()
 		}
-		s.reply(r.id, ipc.TPlaylists, ipc.PlaylistsMsg{Playlists: r.playlists, Err: errStr, Offline: s.client.Offline()})
+		s.reply(r.id, ipc.TPlaylists, ipc.PlaylistsMsg{Playlists: r.playlists, Err: errStr, Offline: r.offline})
 	case songsResult:
 		errStr := ""
 		if r.err != nil {
 			errStr = r.err.Error()
 		}
-		s.reply(r.id, ipc.TSongs, ipc.SongsMsg{PlaylistID: r.playlistID, Songs: r.songs, Err: errStr, Offline: s.client.Offline()})
+		s.reply(r.id, ipc.TSongs, ipc.SongsMsg{PlaylistID: r.playlistID, Songs: r.songs, Err: errStr, Offline: r.offline})
 	case localInfoResult:
 		s.handleLocalInfo(r)
 	case rescanResult:
